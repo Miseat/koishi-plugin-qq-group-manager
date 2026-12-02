@@ -120,10 +120,13 @@ class SqliteMemoryStore {
         const match = /^##\s+(.+?)\s+·\s+(.+?)\n([\s\S]*)$/.exec(block);
         if (!match) continue;
         const [, stamp, label, content] = match;
+        const parts = label.trim().split(/\s*·\s*/);
+        const category = parts.length > 1 ? parts.pop() : null;
+        const cleanLabel = parts.join(' · ');
         this.db.prepare(`
           INSERT INTO memories(scope_kind, scope_id, category, label, content, hash, created_at, updated_at, active)
           VALUES(?,?,?,?,?,?,?,?,1)
-        `).run(kind, id, null, label.trim(), content.trim(), hashOf(content), Date.parse(stamp) || Date.now(), Date.now());
+        `).run(kind, id, category, cleanLabel, content.trim(), hashOf(content), Date.parse(stamp) || Date.now(), Date.now());
       }
       this.db.exec('COMMIT');
     } catch (error) {
