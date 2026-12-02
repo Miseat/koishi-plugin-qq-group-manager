@@ -1481,6 +1481,7 @@ export class AiEngine {
         return;
       }
 
+      const renderStartedAt = this.now();
       const filtered = await this.hooks.applyFilters(cleaned, hookCtx);
       if (filtered == null) {
         state.counter = 0;
@@ -1504,7 +1505,8 @@ export class AiEngine {
         groupId: String(session.guildId),
         chars: finalText.length,
         at: renderedAt,
-        renderedMs: renderedAt - startedAt,
+        renderedMs: Math.max(0, renderedAt - renderStartedAt),
+        totalMs: renderedAt - startedAt,
       });
       const selfId = `self-${this.now()}-${Math.random().toString(36).slice(2, 6)}`;
       // 先写入上下文再发送：发送等待期间用户追问，也能看到这句；失败再撤回
