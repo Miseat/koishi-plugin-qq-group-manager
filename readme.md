@@ -95,6 +95,8 @@ npm i @nestim/koishi-plugin-qq-group-manager
 | `strongKeywords` | `[]` | 强关键词；命中即触发且**无视白名单豁免**，支持 `关键词\|分值` |
 | `groupRules` | `[]` | 按群覆盖策略（违禁词、强关键词、白名单关键词、AI 开关、自动处罚阈值等） |
 | `memoryFileName` | `Memory.md` | 记忆库基础文件名；分作用域时作为前缀 |
+| `memoryBackend` | `md` | 记忆后端：`md` 传统文件 / `sqlite` 结构化存储（需 `qqgm-memory` 管理/迁移） |
+| `memoryDbFile` | `data/qqgm-memory.sqlite` | SQLite 记忆库文件，相对 Koishi 数据目录 |
 | `memoryPerScope` | `true` | 按私聊/群聊分开存：`Memory_<群号>_群聊.md` / `Memory_<QQ号>_私聊.md` |
 | `memoryAutoLearn` | `false` | **AI 自动归纳记忆**（内建）：上下文挤满后把消息总结成记忆并回推 |
 | `memoryLearnIdleHours` | `8` | 空闲兜底小时数；期间没有新消息则不触发 |
