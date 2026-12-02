@@ -609,13 +609,13 @@ export class AiEngine {
   }
 
   /** 机器人自己发出的消息：写回上下文，解决"说完就忘" */
-  recordSelf(session: any, text: string): void {
+  recordSelf(session: any, text: string, id?: string): void {
     const key = this.groupKey(session);
     if (!key || !text?.trim()) return;
     const state = this.state.get(key);
     const evicted = state.push(
       {
-        id: `self-${this.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: id || `self-${this.now()}-${Math.random().toString(36).slice(2, 6)}`,
         userId: String(session.bot?.selfId ?? ''),
         name: this.selfName,
         role: 'unknown',
@@ -629,6 +629,25 @@ export class AiEngine {
       this.contextWindow,
     );
     this.emitEvicted(evicted, key, session);
+    this.schedulePersist();
+  }
+
+  /** 主动话题等非 handle 路径发消息后，补一条自身发言到上下文 */
+  recordSelfText(groupId: string, text: string): void {
+    const bot = this.findBot();
+    this.recordSelf({
+      guildId: String(groupId),
+      platform: 'onebot',
+      bot: { selfId: bot?.selfId },
+    }, text);
+  }
+
+  /** 发送失败时撤回预先写入的自身发言，避免上下文出现没发出去的话 */
+  private removeSelfRecord(session: any, id: string): void {
+    const key = this.groupKey(session);
+    const state = key ? this.state.peek(key) : undefined;
+    if (!state) return;
+    state.records = state.records.filter((record) => record.id !== id);
     this.schedulePersist();
   }
 
@@ -1487,12 +1506,16 @@ export class AiEngine {
         at: renderedAt,
         renderedMs: renderedAt - startedAt,
       });
+      const selfId = `self-${this.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      // 先写入上下文再发送：发送等待期间用户追问，也能看到这句；失败再撤回
+      this.recordSelf(session, finalText, selfId);
       const sendStartedAt = this.now();
       let sendError: any = null;
       try {
         await this.host.sendReply(session, finalText);
       } catch (error: any) {
         sendError = error;
+        this.removeSelfRecord(session, selfId);
         throw error;
       } finally {
         const sentAt = this.now();
@@ -1507,7 +1530,6 @@ export class AiEngine {
         });
       }
       state.counter = 0;
-      this.recordSelf(session, finalText);
 
       if (mention) this.startFollowup(state, record);
       else if (followup && state.followup) this.bumpFollowup(state, record);
@@ -1550,11 +1572,13 @@ export class AiEngine {
   private async callModel(request: any, meta: any = {}): Promise<any> {
     const startedAt = this.now();
     const traceId = String(meta.traceId || newTraceId());
+    const callId = `${traceId}-${String(meta.kind || 'reply')}-${startedAt.toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const kind = String(meta.kind || 'reply');
     const groupId = String(meta.groupId || '');
     const model = String(request?.model || this.config.aiModel || '');
     this.emit('ai.request.start', {
       traceId,
+      callId,
       kind,
       groupId,
       trigger: meta.trigger,
@@ -1569,6 +1593,7 @@ export class AiEngine {
       const endedAt = this.now();
       this.emit('ai.request.end', {
         traceId,
+        callId,
         kind,
         groupId,
         trigger: meta.trigger,
@@ -1587,6 +1612,7 @@ export class AiEngine {
     const endedAt = this.now();
     this.emit('ai.request.end', {
       traceId,
+      callId,
       kind,
       groupId,
       trigger: meta.trigger,

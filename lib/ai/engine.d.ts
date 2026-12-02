@@ -127,7 +127,11 @@ export declare class AiEngine {
     /** 追加一条系统注记（复读等），不进计数、不触发 */
     note(text: string, groupKey?: string, session?: any): void;
     /** 机器人自己发出的消息：写回上下文，解决"说完就忘" */
-    recordSelf(session: any, text: string): void;
+    recordSelf(session: any, text: string, id?: string): void;
+    /** 主动话题等非 handle 路径发消息后，补一条自身发言到上下文 */
+    recordSelfText(groupId: string, text: string): void;
+    /** 发送失败时撤回预先写入的自身发言，避免上下文出现没发出去的话 */
+    private removeSelfRecord;
     /**
      * 把本次被挤出上下文的消息交给外部插件（用于自动归纳沉淀）。
      * 失败不影响主流程。
