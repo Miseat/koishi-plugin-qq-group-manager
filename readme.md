@@ -266,6 +266,7 @@ ctx.on('dispose', () => { off1(); off2(); off3() })
 - `kind`：`reply` / `idle` / `private` / `memory`。
 - 失败调用也会发 `ai.request.end`，`status=error`，`errorKind=auth|rate_limit|http_4xx|http_5xx|timeout|empty|exception`。
 - `sdk.hooks.version` 为 `4`：`>=2` contextEvicted，`>=3` personaOverride，`>=4` 当前消息/最近上下文。
+- `sdk.chat(request)` / `sdk.images(session)`：复用主插件的模型调用与图片解析链路。
 - 提示词 provider 会收到 `ctx.current`（当前消息）与 `ctx.recent`（最近 12 条），不用再解析 `session.content`。
 - 旧写法 `ctx.root.get('qqgmAiHooks')` / `ctx.root.get('qqgmAiRuntime')` 继续有效；`@nestim/qqgm-sdk` 类型包是可选的，不装也能跑 JS 插件。
 
