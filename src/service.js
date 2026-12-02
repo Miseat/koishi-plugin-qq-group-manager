@@ -11,6 +11,7 @@ const { AiEngine } = require("./ai/engine");
 const { getSharedAiHooks } = require("./ai/hooks");
 const { getAiRuntimeFacade } = require("./ai/runtime");
 const { getSdkFacade } = require("./ai/sdk");
+const { SqliteMemoryStore } = require("./memory/sqlite-store");
 let PLUGIN_VERSION = 'unknown';
 try {
     PLUGIN_VERSION = require('../package.json').version || 'unknown';
@@ -127,6 +128,7 @@ class QQGroupManagerService extends koishi_1.Service {
     _lastIdleTopicAt = new Map();
     /** 记忆库写锁：串行化「读整档→改→整写」，防止并发写互相覆盖 */
     _memoryWriteLock = Promise.resolve();
+    _memoryStore = null;
     /** 待审入群申请的落盘去抖定时器 */
     _pendingJoinSaveTimer = null;
     /** 待审单落盘串行化（防止 dispose 与去抖写同时进行） */
@@ -853,7 +855,35 @@ class QQGroupManagerService extends koishi_1.Service {
         const gid = String(session.guildId || '').trim();
         return gid ? { kind: 'group', id: gid } : null;
     }
+    /** 按配置懒加载 SQLite 记忆库；失败自动回退 MD，不影响主流程。 */
+    getMemoryStore() {
+        if (String(this.config.memoryBackend || 'md') !== 'sqlite')
+            return null;
+        if (this._memoryStore)
+            return this._memoryStore;
+        try {
+            const base = (this.ctx && this.ctx.baseDir) || process.cwd();
+            const file = node_path_1.default.resolve(base, String(this.config.memoryDbFile || 'data/qqgm-memory.sqlite'));
+            this._memoryStore = new SqliteMemoryStore(file);
+            this._logger.info(`[memory] SQLite 后端已启用: ${file}`);
+            return this._memoryStore;
+        }
+        catch (error) {
+            this._logger.warn(`[memory] SQLite 初始化失败，回退 MD: ${String(error)}`);
+            return null;
+        }
+    }
     async readMemoryFile(scope) {
+        const store = this.getMemoryStore();
+        if (store) {
+            try {
+                return store.render(scope);
+            }
+            catch (error) {
+                this._logger.warn(`[memory] SQLite 读取失败: ${String(error)}`);
+                return '';
+            }
+        }
         const p = this.getMemoryFilePath(scope);
         try {
             return await node_fs_1.default.promises.readFile(p, 'utf8');
@@ -863,6 +893,11 @@ class QQGroupManagerService extends koishi_1.Service {
         }
     }
     async writeMemoryFile(content, scope) {
+        const store = this.getMemoryStore();
+        if (store) {
+            store.replaceFromMarkdown(scope, content);
+            return;
+        }
         const p = this.getMemoryFilePath(scope);
         await node_fs_1.default.promises.writeFile(p, String(content), 'utf8');
     }
@@ -896,6 +931,13 @@ class QQGroupManagerService extends koishi_1.Service {
             const stamp = now.toLocaleString('zh-CN', { hour12: false });
             const who = label || `用户 ${userId || 'unknown'}`;
             const block = `## ${stamp} · ${who}\n${String(content).trim()}`;
+            const store = this.getMemoryStore();
+            if (store) {
+                return store.add(scope, {
+                    content: String(content).trim(),
+                    label: who,
+                });
+            }
             const existing = (await this.readMemoryFile(scope)).trim();
             const next = existing ? `${existing}\n\n---\n\n${block}\n` : `${block}\n`;
             await this.writeMemoryFile(next, scope);
@@ -920,6 +962,27 @@ class QQGroupManagerService extends koishi_1.Service {
             const now = new Date();
             const stamp = now.toLocaleString('zh-CN', { hour12: false });
             const block = `## ${stamp} · ${fullLabel}\n${add}`;
+            const store = this.getMemoryStore();
+            if (store) {
+                const written = store.commit(scope, {
+                    add,
+                    remove: [...remove],
+                    label,
+                    category,
+                });
+                try {
+                    this.events?.emit?.('memory.committed', {
+                        scopeKind: scope && scope.kind,
+                        scopeId: scope && scope.id,
+                        category: category || '其他',
+                        chars: add.length,
+                        removed: remove.size,
+                        at: Date.now(),
+                    });
+                }
+                catch { /* ignore */ }
+                return written || block;
+            }
             const existing = (await this.readMemoryFile(scope)).trim();
             const blocks = this.extractMemoryBlocks(existing);
             const kept = [];
@@ -952,6 +1015,16 @@ class QQGroupManagerService extends koishi_1.Service {
         });
     }
     async searchMemory(keyword, limit = 8, scope) {
+        const store = this.getMemoryStore();
+        if (store) {
+            try {
+                return store.search(scope, keyword, limit);
+            }
+            catch (error) {
+                this._logger.warn(`[memory] SQLite 搜索失败: ${String(error)}`);
+                return [];
+            }
+        }
         const blocks = this.extractMemoryBlocks(await this.readMemoryFile(scope));
         const kw = String(keyword || '').trim();
         if (!kw)
@@ -963,6 +1036,13 @@ class QQGroupManagerService extends koishi_1.Service {
         const kw = String(keyword ?? '').trim();
         if (!kw)
             return { ok: false, removed: 0, message: '关键词为空。' };
+        const store = this.getMemoryStore();
+        if (store) {
+            const removed = store.deleteByKeyword(scope, kw);
+            return removed
+                ? { ok: true, removed, message: `已删除 ${removed} 条` }
+                : { ok: false, removed: 0, message: `未找到包含「${kw}」的记忆` };
+        }
         // 同样走写锁：删除与保存并发时不会互相覆盖
         return this.runMemoryWriteLocked(async () => {
             const blocks = this.extractMemoryBlocks(await this.readMemoryFile(scope));

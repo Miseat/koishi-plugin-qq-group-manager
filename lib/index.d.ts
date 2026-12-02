@@ -81,6 +81,8 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     autoViolationWindowMinutes: Schema<number, number>;
 }> | Schemastery.ObjectS<{
     enableMemory: Schema<boolean, boolean>;
+    memoryBackend: Schema<"md" | "sqlite", "md" | "sqlite">;
+    memoryDbFile: Schema<string, string>;
     memoryFileName: Schema<string, string>;
     memoryPerScope: Schema<boolean, boolean>;
     memoryInAi: Schema<boolean, boolean>;
@@ -262,6 +264,8 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     autoViolationWindowMinutes: number;
 } & {
     enableMemory: boolean;
+    memoryBackend: "md" | "sqlite";
+    memoryDbFile: string;
     memoryFileName: string;
     memoryPerScope: boolean;
     memoryInAi: boolean;

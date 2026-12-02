@@ -66,6 +66,7 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
     _lastIdleTopicAt: Map<any, any>;
     /** 记忆库写锁：串行化「读整档→改→整写」，防止并发写互相覆盖 */
     _memoryWriteLock: Promise<void>;
+    _memoryStore: any;
     /** 待审入群申请的落盘去抖定时器 */
     _pendingJoinSaveTimer: any;
     /** 待审单落盘串行化（防止 dispose 与去抖写同时进行） */
@@ -208,6 +209,8 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
         kind: string;
         id: string;
     };
+    /** 按配置懒加载 SQLite 记忆库；失败自动回退 MD，不影响主流程。 */
+    getMemoryStore(): any;
     readMemoryFile(scope: any): Promise<any>;
     writeMemoryFile(content: any, scope: any): Promise<void>;
     extractMemoryBlocks(content: any): string[];
@@ -233,7 +236,7 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
      * 用于「每 N 条压缩成 1 条」——remove 里的旧条目会被新条目替换。
      */
     commitAutoMemory(scope: any, payload: any): Promise<any>;
-    searchMemory(keyword: any, limit: number, scope: any): Promise<string[]>;
+    searchMemory(keyword: any, limit: number, scope: any): Promise<any>;
     /** 按关键词删除记忆条目（含该关键词的整条记忆块）。返回 { ok, removed, message } */
     deleteMemoryByKeyword(keyword: any, scope: any): Promise<any>;
     getDisplayName(session: any): any;

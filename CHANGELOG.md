@@ -2,6 +2,21 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 1.6.0
+
+### 记忆库后端
+
+- 新增 `memoryBackend: md | sqlite`，默认 `md`，不改变现有用户行为；
+- 新增 `memoryDbFile`，默认 `data/qqgm-memory.sqlite`；
+- SQLite 适配器与 MD 接口对齐：读/写/搜索/删除/自动归纳替换；
+- 初始化失败自动回退 MD，不影响聊天；
+- 配套管理插件 `qqgm-memory`：`memdb stats/list/search/add/del/migrate`。
+
+### 说明
+
+- 切到 SQLite 前先备份 `Memory_*.md`；`memdb migrate` 导入，改回 `md` 可回滚；
+- SQLite 是可选后端，主插件不依赖管理插件。
+
 ## 1.5.3
 
 ### 修复
