@@ -39,6 +39,10 @@ export interface QqgmSdk {
     };
     readonly config: any;
     readonly logger: any;
+    /** 复用主插件的模型调用（私聊等附属插件用） */
+    chat(request: any): Promise<any>;
+    /** 复用主插件的图片解析链路 */
+    images(session: any): Promise<string[]>;
 }
 /**
  * 进程级门面：外部插件拿到的始终是同一个对象，主插件重载只换 current。
@@ -57,6 +61,8 @@ export declare class QqgmSdkFacade implements QqgmSdk {
     get config(): any;
     get logger(): any;
     get storage(): QqgmStorage;
+    chat(request: any): Promise<any>;
+    images(session: any): Promise<string[]>;
     emit(event: string, payload?: any): void;
 }
 export declare function getSdkFacade(): QqgmSdkFacade;

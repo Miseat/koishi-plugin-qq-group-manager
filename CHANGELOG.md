@@ -2,6 +2,13 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 1.5.2
+
+### 改进
+
+- SDK v1 补齐 `sdk.chat(request)` 与 `sdk.images(session)`，私聊类插件可以只依赖 SDK，不再必须拿 `qqgmAiRuntime`；
+- 旧 `qqgmAiRuntime` 继续保留，行为不变。
+
 ## 1.5.1
 
 ### 修复

@@ -160,6 +160,10 @@ export interface QqgmSdk {
   readonly telemetry: { emit: (event: string, payload?: any) => void };
   readonly config: any;
   readonly logger: any;
+  /** 复用主插件的模型调用（私聊等附属插件用） */
+  chat(request: any): Promise<any>;
+  /** 复用主插件的图片解析链路 */
+  images(session: any): Promise<string[]>;
 }
 
 /**
@@ -201,6 +205,20 @@ export class QqgmSdkFacade implements QqgmSdk {
       this.storageCache = { base, storage: new QqgmStorage(base) };
     }
     return this.storageCache.storage;
+  }
+
+  chat(request: any): Promise<any> {
+    if (!this.current?.ai || typeof this.current.ai.chat !== 'function') {
+      return Promise.resolve({ ok: false, text: '', error: 'qqgm service not loaded' });
+    }
+    return this.current.ai.chat(request);
+  }
+
+  images(session: any): Promise<string[]> {
+    if (!this.current?.ai || typeof this.current.ai.resolveSessionImages !== 'function') {
+      return Promise.resolve([]);
+    }
+    return this.current.ai.resolveSessionImages(session);
   }
 
   emit(event: string, payload: any = {}): void {
