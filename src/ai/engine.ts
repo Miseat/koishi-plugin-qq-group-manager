@@ -47,6 +47,10 @@ import {
 export interface AiHost {
   config: any;
   logger: any;
+  /** SDK v1 门面（主插件注入；测试中可为空） */
+  sdk?: any;
+  /** 进程级事件总线（等价于 sdk.events） */
+  events?: any;
   getOneBotApi(session: any): any;
   toGroupId(session: any): number | null;
   extractImages(session: any): RenderedImage[];
@@ -60,6 +64,7 @@ export interface AiHost {
     add: string;
     remove?: string[];
     label?: string;
+    category?: string;
   }): Promise<void>;
   readMemoryFile(scope?: { kind: 'group' | 'private'; id: string } | null): Promise<string>;
 }
@@ -152,6 +157,22 @@ function formatNowText(date: Date): string {
     month: 'numeric',
   }).format(date));
   return `${formatted}（${seasonOfMonth(month)}）`;
+}
+
+function newTraceId(): string {
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function classifyModelFailure(result: any): string {
+  const status = Number(result?.status || 0);
+  if (status === 401 || status === 403) return 'auth';
+  if (status === 429) return 'rate_limit';
+  if (status >= 500) return 'http_5xx';
+  if (status >= 400) return 'http_4xx';
+  const error = String(result?.error || '');
+  if (/timeout|timed out|abort/i.test(error)) return 'timeout';
+  if (/empty|空内容|no content/i.test(error)) return 'empty';
+  return 'error';
 }
 
 export class AiEngine {
@@ -890,13 +911,13 @@ export class AiEngine {
     const prompt = buildSummaryPrompt(records, { kind, selfName: this.selfName });
     let raw = "";
     try {
-      const result = await this.provider.chat({
+      const result = await this.callModel({
         system: prompt.system,
         user: prompt.user,
         temperature: 0.3,
         maxTokens: 800,
         model: String(cfg.memoryLearnModel || "").trim() || undefined,
-      });
+      }, { kind: 'memory', groupId: String(scope.id), trigger: 'summarize' });
       if (!result || !result.ok) {
         this.host.logger?.warn?.(`[memory-learn] 归纳调用失败: ${result && result.error}`);
         return null;
@@ -1096,13 +1117,13 @@ export class AiEngine {
     const marker = `## · ${AUTO_MEMORY_LABEL}`;
     const input = fresh ? [...blocks, `${marker}\n${fresh}`] : blocks;
     const prompt = buildConsolidatePrompt(input, { maxChars, kind, category });
-    const result = await this.provider.chat({
+    const result = await this.callModel({
       system: prompt.system,
       user: prompt.user,
       temperature: 0.2,
       maxTokens: Math.max(200, Math.min(500, maxChars * 5)),
       model: String(cfg.memoryLearnModel || "").trim() || undefined,
-    });
+    }, { kind: 'memory', groupId: '', trigger: 'consolidate' });
     if (!result || !result.ok) {
       this.host.logger?.warn?.(`[memory-learn] 压缩调用失败: ${result?.error || "unknown"}`);
       return "";
@@ -1277,6 +1298,15 @@ export class AiEngine {
     if (!record) record = (await this.record(session)) ?? undefined;
     if (!record) return;
 
+    const traceId = newTraceId();
+    this.emit('message.received', {
+      traceId,
+      groupId: String(session.guildId),
+      userId: String(session.userId),
+      messageId,
+      at: record.at,
+    });
+
     const mention = this.isMention(session, record);
     const followupState = mention ? null : this.getFollowup(state, record, session);
     const followup = !!followupState && this.shouldContinueFollowup(record, followupState);
@@ -1332,6 +1362,8 @@ export class AiEngine {
         session,
         groupId: String(session.guildId),
         mode: 'reply',
+        current: record,
+        recent: state.records.slice(-12),
       };
       const styleSections = this.clampStyle(await this.hooks.collectSections(hookCtx));
       const personaOverride = await this.hooks.collectPersonaOverride(hookCtx);
@@ -1358,12 +1390,17 @@ export class AiEngine {
       }
 
       const images = await this.collectImages(session, record, state);
-      const result = await this.provider.chat({
+      const result = await this.callModel({
         system: prompt.system,
         user: prompt.user,
         images,
         temperature: Number(this.config.aiTemperature ?? 0.8),
         maxTokens: Number(this.config.aiMaxOutputTokens ?? 400),
+      }, {
+        kind: 'reply',
+        traceId,
+        groupId: String(session.guildId),
+        trigger: decision.reason,
       });
 
       if (!result.ok) {
@@ -1401,12 +1438,17 @@ export class AiEngine {
         if (revisedSearch) {
           const revisedInput = { ...promptInput, webSearch: revisedSearch };
           const revisedUser = `${buildUserPrompt(revisedInput)}\n\n你刚才的回答是：「${truncate(finalRaw, 120)}」。现在补上了联网搜索结果，请根据结果重写最终回复；不要提“刚才/搜索/系统”，直接给答案。`;
-          const revised = await this.provider.chat({
+          const revised = await this.callModel({
             system: prompt.system,
             user: revisedUser,
             images,
             temperature: Number(this.config.aiTemperature ?? 0.8),
             maxTokens: Number(this.config.aiMaxOutputTokens ?? 400),
+          }, {
+            kind: 'reply',
+            traceId,
+            groupId: String(session.guildId),
+            trigger: 'revise',
           });
           if (revised.ok && revised.text && !PASS_RE.test(revised.text.trim())) {
             finalRaw = revised.text.trim();
@@ -1437,7 +1479,33 @@ export class AiEngine {
         return;
       }
 
-      await this.host.sendReply(session, finalText);
+      const renderedAt = this.now();
+      this.emit('ai.reply.rendered', {
+        traceId,
+        groupId: String(session.guildId),
+        chars: finalText.length,
+        at: renderedAt,
+        renderedMs: renderedAt - startedAt,
+      });
+      const sendStartedAt = this.now();
+      let sendError: any = null;
+      try {
+        await this.host.sendReply(session, finalText);
+      } catch (error: any) {
+        sendError = error;
+        throw error;
+      } finally {
+        const sentAt = this.now();
+        this.emit('ai.reply.sent', {
+          traceId,
+          groupId: String(session.guildId),
+          ok: !sendError,
+          sendMs: sentAt - sendStartedAt,
+          e2eMs: sentAt - startedAt,
+          error: sendError ? String(sendError.message || sendError) : undefined,
+          at: sentAt,
+        });
+      }
       state.counter = 0;
       this.recordSelf(session, finalText);
 
@@ -1468,9 +1536,83 @@ export class AiEngine {
     }
   }
 
+  /** 发事件到 SDK 总线；监听器异常不能影响回复。 */
+  private emit(event: string, payload: any): void {
+    try {
+      (this.host as any).events?.emit?.(event, payload);
+    } catch { /* ignore */ }
+  }
+
+  /**
+   * 统一模型调用入口：测量 model_ms、归一化 usage/失败原因，并发 ai.request.start/end。
+   * 所有 provider.chat 调用都应走这里，监控插件才能覆盖成功/失败/重试。
+   */
+  private async callModel(request: any, meta: any = {}): Promise<any> {
+    const startedAt = this.now();
+    const traceId = String(meta.traceId || newTraceId());
+    const kind = String(meta.kind || 'reply');
+    const groupId = String(meta.groupId || '');
+    const model = String(request?.model || this.config.aiModel || '');
+    this.emit('ai.request.start', {
+      traceId,
+      kind,
+      groupId,
+      trigger: meta.trigger,
+      model,
+      at: startedAt,
+    });
+
+    let result: any;
+    try {
+      result = await this.provider.chat(request);
+    } catch (error: any) {
+      const endedAt = this.now();
+      this.emit('ai.request.end', {
+        traceId,
+        kind,
+        groupId,
+        trigger: meta.trigger,
+        model,
+        startedAt,
+        endedAt,
+        modelMs: endedAt - startedAt,
+        status: 'error',
+        errorKind: 'exception',
+        error: String(error?.message || error),
+        retries: 0,
+      });
+      throw error;
+    }
+
+    const endedAt = this.now();
+    this.emit('ai.request.end', {
+      traceId,
+      kind,
+      groupId,
+      trigger: meta.trigger,
+      model: String(result?.model || model),
+      startedAt,
+      endedAt,
+      modelMs: endedAt - startedAt,
+      usage: result?.usage,
+      finishReason: result?.finishReason,
+      status: result?.ok ? 'ok' : 'error',
+      errorKind: result?.ok ? undefined : classifyModelFailure(result),
+      error: result?.ok ? undefined : result?.error,
+      retries: result?.degradedToText ? 1 : 0,
+      degradedToText: !!result?.degradedToText,
+    });
+    return result;
+  }
+
   /** 供外部插件（如私聊插件）复用同一个模型 provider。 */
   chat(request: any) {
-    return this.provider.chat(request);
+    return this.callModel(request, {
+      kind: 'private',
+      groupId: String(request?.groupId || request?.scopeId || ''),
+      traceId: request?.traceId,
+      trigger: 'private',
+    });
   }
 
   /** 群内长时间没人说话时，生成一条主动话题：带时间/季节、最近上下文、相关记忆和联网结果。 */
@@ -1552,12 +1694,12 @@ export class AiEngine {
       '- 不要问“在吗”，不要提“很久没人说话”，不要自我介绍；',
       ...sections,
     ].filter(Boolean).join('\n');
-    const result = await this.provider.chat({
+    const result = await this.callModel({
       system,
       user: '现在发一条主动话题。',
       temperature: Number(this.config.aiTemperature ?? 0.8),
       maxTokens: Math.min(300, Number(this.config.aiMaxOutputTokens ?? 400)),
-    });
+    }, { kind: 'idle', groupId, trigger: 'idle' });
     if (!result.ok || !result.text) return '';
     const raw = String(result.text).trim();
     if (!raw || PASS_RE.test(raw)) return '';

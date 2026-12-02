@@ -10,6 +10,7 @@ const node_fs_1 = __importDefault(require("node:fs"));
 const { AiEngine } = require("./ai/engine");
 const { getSharedAiHooks } = require("./ai/hooks");
 const { getAiRuntimeFacade } = require("./ai/runtime");
+const { getSdkFacade } = require("./ai/sdk");
 let PLUGIN_VERSION = 'unknown';
 try {
     PLUGIN_VERSION = require('../package.json').version || 'unknown';
@@ -300,10 +301,17 @@ class QQGroupManagerService extends koishi_1.Service {
             const hooks = sharedHooks;
             const facade = getAiRuntimeFacade();
             facade.bind(this);
+            const sdk = getSdkFacade();
+            this.sdk = sdk;
+            this.events = sdk.events;
+            sdk.bind(this);
             ctx.root.set('qqgmAiHooks', hooks);
             ctx.root.set('qqgmAiRuntime', facade);
+            ctx.root.set('qqgmSdk', sdk);
+            this._logger.info(`[sdk] v${sdk.version} 已挂载（events / storage / telemetry / hooks v${hooks.version}）`);
             ctx.on('dispose', () => {
                 try {
+                    sdk.unbind(this);
                     facade.unbind(this);
                     // 只有当前没有新实例接管时才撤掉对外暴露：旧实例的 dispose
                     // 可能晚于新实例的 bind，此时不能把新指针清掉。
@@ -925,6 +933,17 @@ class QQGroupManagerService extends koishi_1.Service {
             kept.splice(insertAt, 0, block);
             const next = kept.length ? `${kept.join('\n\n---\n\n')}\n` : `${block}\n`;
             await this.writeMemoryFile(next, scope);
+            try {
+                this.events?.emit?.('memory.committed', {
+                    scopeKind: scope && scope.kind,
+                    scopeId: scope && scope.id,
+                    category: category || '其他',
+                    chars: add.length,
+                    removed: remove.size,
+                    at: Date.now(),
+                });
+            }
+            catch { /* ignore */ }
             return block;
         });
     }

@@ -18,6 +18,10 @@ import { AiHookRegistry } from './hooks';
 export interface AiHost {
     config: any;
     logger: any;
+    /** SDK v1 门面（主插件注入；测试中可为空） */
+    sdk?: any;
+    /** 进程级事件总线（等价于 sdk.events） */
+    events?: any;
     getOneBotApi(session: any): any;
     toGroupId(session: any): number | null;
     extractImages(session: any): RenderedImage[];
@@ -34,6 +38,7 @@ export interface AiHost {
         add: string;
         remove?: string[];
         label?: string;
+        category?: string;
     }): Promise<void>;
     readMemoryFile(scope?: {
         kind: 'group' | 'private';
@@ -194,8 +199,15 @@ export declare class AiEngine {
      */
     private sendCooldownNotice;
     handle(session: any): Promise<void>;
+    /** 发事件到 SDK 总线；监听器异常不能影响回复。 */
+    private emit;
+    /**
+     * 统一模型调用入口：测量 model_ms、归一化 usage/失败原因，并发 ai.request.start/end。
+     * 所有 provider.chat 调用都应走这里，监控插件才能覆盖成功/失败/重试。
+     */
+    private callModel;
     /** 供外部插件（如私聊插件）复用同一个模型 provider。 */
-    chat(request: any): Promise<import("./provider").ChatResult>;
+    chat(request: any): Promise<any>;
     /** 群内长时间没人说话时，生成一条主动话题：带时间/季节、最近上下文、相关记忆和联网结果。 */
     idleTopic(groupId: string): Promise<string>;
     /** 需要时调用 DeepSeek Search API；失败/不支持/没结果都返回空串，继续普通回复。 */

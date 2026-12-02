@@ -8,10 +8,26 @@
  * - version 用于外部插件做兼容检查。
  */
 
+export interface AiHookMessage {
+  id: string;
+  userId: string;
+  name: string;
+  text: string;
+  at: number;
+  self?: boolean;
+  images?: any[];
+  quote?: any;
+  forwardText?: string;
+}
+
 export interface AiHookContext {
   session: any;
   groupId: string;
-  mode: 'reply' | 'judge';
+  mode: 'reply' | 'judge' | 'idle';
+  /** 当前触发消息（私聊/空闲话题可能为空），外部插件不必再解析 session.content */
+  current?: AiHookMessage;
+  /** 最近上下文（从旧到新），供候选检索/风格判断 */
+  recent?: AiHookMessage[];
 }
 
 export type PromptSectionProvider = (ctx: AiHookContext) => string | Promise<string>;
@@ -57,8 +73,8 @@ export interface ContextEvictedContext {
 export type ContextEvictedHandler = (ctx: ContextEvictedContext) => void | Promise<void>;
 
 export class AiHookRegistry {
-  /** 钩子接口版本；>=2 支持 contextEvicted，>=3 支持 registerPersonaOverride */
-  readonly version = 3;
+  /** 钩子接口版本；>=2 contextEvicted，>=3 persona override，>=4 当前消息/最近上下文 */
+  readonly version = 4;
 
   private sections = new Set<PromptSectionProvider>();
   private filters = new Set<OutputFilter>();

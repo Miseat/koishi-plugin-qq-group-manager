@@ -25,7 +25,7 @@ test('服务可以实例化，AI 引擎已挂载', () => {
   assert.equal(typeof service.ai.handle, 'function');
   assert.equal(typeof service.sendReply, 'function');
   assert.ok(service.aiHooks, '应暴露 aiHooks 扩展点');
-  assert.equal(service.aiHooks.version, 3);
+  assert.equal(service.aiHooks.version, 4);
   assert.equal(typeof service.aiHooks.registerPromptSection, 'function');
   assert.equal(typeof service.aiHooks.registerOutputFilter, 'function');
   assert.ok(app.get('qqgmAiHooks'), '扩展点应挂到 root 供兄弟插件 inject');
@@ -34,6 +34,13 @@ test('服务可以实例化，AI 引擎已挂载', () => {
   assert.equal(app.get('qqgmAiRuntime').hooks, service.aiHooks);
   assert.equal(typeof app.get('qqgmAiRuntime').chat, 'function');
   assert.ok(app.get('qqgmAiRuntime').config);
+  const sdk = app.get('qqgmSdk');
+  assert.ok(sdk, 'SDK v1 应挂到 root');
+  assert.equal(sdk.version, '1.0.0');
+  assert.equal(typeof sdk.events.on, 'function');
+  assert.equal(typeof sdk.events.emit, 'function');
+  assert.equal(typeof sdk.storage.namespace, 'function');
+  assert.equal(sdk.hooks, service.aiHooks);
 });
 
 test('插件 apply 不抛错', () => {

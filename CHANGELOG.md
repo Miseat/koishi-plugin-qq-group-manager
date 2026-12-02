@@ -2,6 +2,30 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 1.5.0
+
+### SDK v1（重要）
+
+主插件新增进程级稳定的 SDK 门面 `ctx.root.get('qqgmSdk')`，以后新功能按附属插件发布，不再改主插件。
+
+- `sdk.events`：`message.received` / `ai.request.start` / `ai.request.end` / `ai.reply.rendered` / `ai.reply.sent` / `memory.committed`
+- `sdk.storage`：命名空间 KV（`data/qqgm-sdk/<namespace>.json`）
+- `sdk.telemetry.emit()`：等价于事件总线
+- `sdk.hooks` / `sdk.config` / `sdk.logger`
+- `ai.request.end` 同时覆盖成功与失败，带 `modelMs / usage / finishReason / status / errorKind / retries`，供监控插件直接统计
+- `hooks.version` 升到 `4`：提示词 provider 会收到 `current`（当前消息）和 `recent`（最近 12 条）
+
+### 兼容性
+
+- `qqgmAiHooks` 与 `qqgmAiRuntime` **原样保留**，旧附属插件（chat-style / private / meme）不需要改代码、不需要同时升级；
+- 主插件 1.5.0 可以单独升级，旧附属插件继续工作；
+- 附属插件可独立升级，只有用到新事件/存储时才需要 SDK v1。
+
+### 说明
+
+- 监控插件 `qqgm-monitor` 将基于 `sdk.events` 实现，不再解析日志；
+- `@nestim/qqgm-sdk` 类型包是可选的，不装也能跑 JS 插件。
+
 ## 1.4.14
 
 ### 新增

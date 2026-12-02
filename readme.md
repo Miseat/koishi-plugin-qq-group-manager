@@ -228,39 +228,46 @@ npm i @nestim/koishi-plugin-qq-group-manager
 - `aiIdleTopicWebSearch` 开启时（默认开），用最近一句做 query 搜一次；没有上下文就搜当天热点，
   结果不相关会自动忽略，搜不到也不影响发话题。
 
-## 外部插件接口（1.2.2+）
+## 外部插件接口：SDK v1（1.5.0+）
 
-主插件暴露一个很小的扩展点，第三方插件可以给 AI 追加“说话风格”，或在发送前过滤输出，
-不需要修改主插件源码：
+主插件从 1.5.0 起在 `ctx.root` 挂一个进程级稳定的 SDK 门面，附属插件不用再碰主插件内部：
 
 ```ts
-export const inject = ['qqgmAiHooks']
+const sdk = ctx.root.get('qqgmSdk')
+if (!sdk) return
 
-export function apply(ctx) {
-  const hooks = ctx.qqgmAiHooks
-  if (!hooks) return
+// 1) 旧钩子全部保留（v3 方法一个没删）
+const off1 = sdk.hooks.registerPromptSection(() => '说话短一点，别用“首先/其次”这类词')
+const off2 = sdk.hooks.registerOutputFilter((text) => text.replace(/首先/g, ''))
 
-  // 追加到 system prompt 的【说话风格】段
-  const off1 = hooks.registerPromptSection(() => '说话短一点，别用“首先/其次”这类词')
+// 2) 新事件：成功/失败/重试都进统计
+const off3 = sdk.events.on('ai.request.end', (call) => {
+  console.log(call.kind, call.modelMs, call.status, call.usage)
+})
 
-  // 发送前过滤；返回 null 表示这条不发（按 pass 处理）
-  const off2 = hooks.registerOutputFilter((text) => text.replace(/首先/g, ''))
+// 3) 命名空间存储（data/qqgm-sdk/<namespace>.json）
+const store = sdk.storage.namespace('my-plugin')
+store.set('last', Date.now())
 
-  // 按群覆盖主插件默认人设（v3+；返回空表示不覆盖）
-  const off3 = hooks.registerPersonaOverride((ctx) => (ctx.groupId === '123456' ? '你是本群专属的猫娘' : null))
-
-  ctx.on('dispose', () => {
-    off1()
-    off2()
-    off3()
-  })
-}
+ctx.on('dispose', () => { off1(); off2(); off3() })
 ```
 
-- 风格段插在基础规则之后、`<pass/>` 规则之前，并声明“与系统规则冲突时以系统规则为准”。
-- 过滤器按注册顺序执行，异常会被隔离；过滤后的文本才会写回上下文。
-- `hooks.version` 目前为 `3`：`>=2` 支持 `registerContextEvicted`，`>=3` 支持 `registerPersonaOverride`。
-- 私聊类插件还可以用 `ctx.root.get('qqgmAiRuntime').images(session)` 复用主插件的图片解析链路。
+可用事件：
+
+| 事件 | 关键字段 |
+| --- | --- |
+| `message.received` | `traceId, groupId, userId, messageId, at` |
+| `ai.request.start` | `traceId, kind, groupId, model, at` |
+| `ai.request.end` | `traceId, kind, modelMs, usage, finishReason, status, errorKind, retries` |
+| `ai.reply.rendered` | `traceId, chars, renderedMs` |
+| `ai.reply.sent` | `traceId, ok, sendMs, e2eMs` |
+| `memory.committed` | `scopeKind, scopeId, category, chars, removed` |
+
+- `kind`：`reply` / `idle` / `private` / `memory`。
+- 失败调用也会发 `ai.request.end`，`status=error`，`errorKind=auth|rate_limit|http_4xx|http_5xx|timeout|empty|exception`。
+- `sdk.hooks.version` 为 `4`：`>=2` contextEvicted，`>=3` personaOverride，`>=4` 当前消息/最近上下文。
+- 提示词 provider 会收到 `ctx.current`（当前消息）与 `ctx.recent`（最近 12 条），不用再解析 `session.content`。
+- 旧写法 `ctx.root.get('qqgmAiHooks')` / `ctx.root.get('qqgmAiRuntime')` 继续有效；`@nestim/qqgm-sdk` 类型包是可选的，不装也能跑 JS 插件。
 
 
 ## 数据文件

@@ -116,6 +116,8 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
      */
     handleMemberAdded(session: any): Promise<void>;
     ai: AiEngine;
+    sdk: import("./ai/sdk").QqgmSdkFacade;
+    events: import("./ai/sdk").QqgmEventBus;
     /** 外部插件扩展点：提示词风格段 + 输出过滤（接口版本见 AiHookRegistry.version） */
     get aiHooks(): import("./ai/hooks").AiHookRegistry;
     reminderFilePath(): any;
