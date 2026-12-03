@@ -193,6 +193,7 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     aiWebSearchTimeoutMs: Schema<number, number>;
     aiWebSearchMaxPerHour: Schema<number, number>;
     aiWebSearchCacheMinutes: Schema<number, number>;
+    aiWebPageMaxChars: Schema<number, number>;
     aiRequestTimeoutSeconds: Schema<number, number>;
     aiDebugPrompt: Schema<boolean, boolean>;
     aiEnableDirectMentionTrigger: Schema<boolean, boolean>;
@@ -363,6 +364,7 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     aiWebSearchTimeoutMs: number;
     aiWebSearchMaxPerHour: number;
     aiWebSearchCacheMinutes: number;
+    aiWebPageMaxChars: number;
     aiRequestTimeoutSeconds: number;
     aiDebugPrompt: boolean;
     aiEnableDirectMentionTrigger: boolean;
