@@ -118,7 +118,7 @@ test('标签渲染成紧凑四段', () => {
     toneLabel: '调侃',
     type: '接梗',
   };
-  assert.equal(renderTag(tag), '[14:05·今天][人物关系][调侃][接梗]');
+  assert.equal(renderTag(tag), '[今天][人物关系][调侃][接梗]');
 });
 
 test('提示词：带标签时解释标签且不泄露算法，语气提示单独成段', () => {
@@ -144,7 +144,7 @@ test('提示词：带标签时解释标签且不泄露算法，语气提示单�
   const user = buildUserPrompt(input);
   assert.ok(system.includes('系统内部标注'));
   assert.ok(user.includes('【当前语境】'));
-  assert.ok(user.includes('[14:30·今天]'));
+  assert.ok(user.includes('[今天]'));
   assert.ok(user.includes('当前这条在发火或对骂'));
   assert.ok(!user.includes('四个池'), '不能把分池算法写进提示词');
 });

@@ -98,7 +98,7 @@ export declare function buildPools(records: ChatRecord[], anchors: AnchorInput[]
  * 最后按时间排序。当前消息本身也会出现在结果里，由提示词层过滤。
  */
 export declare function selectContext(records: ChatRecord[], anchors: AnchorInput[], current: ChatRecord, now?: number, options?: SelectOptions): SelectedContext;
-/** 提示词里的紧凑标签：`[14:05·今天][人物关系][调侃][接梗]` */
+/** 提示词里的紧凑标签：`[今天][人物关系][调侃][接梗]`（具体时间由消息行首的 [HH:MM] 给出） */
 export declare function renderTag(tag: MessageTag): string;
 export declare const TONE_HINTS: Record<Tone, string>;
 export {};

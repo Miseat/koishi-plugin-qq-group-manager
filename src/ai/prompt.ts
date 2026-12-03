@@ -109,7 +109,7 @@ export function buildSystemPrompt(input: PromptInput): string {
   lines.push('必须遵守：');
   for (const rule of RULE_LINES) lines.push(`- ${rule}`);
   if (input.tags?.size) {
-    lines.push('- 每条消息开头的 [时间·相对日][话题][语气][类型] 是系统内部标注，不是消息内容：不要照抄，也不要提起这些标签。');
+    lines.push('- 每条消息开头的 [相对日][话题][语气][类型] 是系统内部标注，不是消息内容：不要照抄，也不要提起这些标签。');
   }
   lines.push(`- 控制在 ${Math.max(20, input.maxReplyChars)} 个字以内，通常一两句话就够。`);
   if (input.webSearchEnabled) {
@@ -142,7 +142,7 @@ export function buildUserPrompt(input: PromptInput): string {
   lines.push('【最近消息】（按时间顺序，越靠下越新）');
   lines.push('格式：昵称(角色#QQ号)。#号是唯一身份，昵称重复时靠 #号区分；（你）标记的是你自己的发言。');
   if (input.tags?.size) {
-    lines.push('开头方括号依次是：时间·相对日、话题、语气、类型。它们只帮你理解语境，不要写进回复。');
+    lines.push('开头方括号依次是：相对日、话题、语气、类型。它们只帮你理解语境，不要写进回复。');
   }
   if (history.length) {
     for (const record of history) lines.push(lineOf(record));
