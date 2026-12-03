@@ -9,6 +9,7 @@
  * - 非点名场景允许模型输出 <pass/> 放弃接话（决策与生成合一，不再两次调用）。
  */
 import type { ChatRecord } from './state';
+import type { MessageTag } from './pools';
 export interface PromptInput {
     selfName: string;
     persona: string;
@@ -26,6 +27,11 @@ export interface PromptInput {
     webSearch?: string;
     /** 是否启用联网搜索（用于提示模型正确理解搜索结果） */
     webSearchEnabled?: boolean;
+    /** 消息标签：开启记忆库后由上下文分区生成 */
+    tags?: Map<string, MessageTag>;
+    /** 当前这条的语气/话题提示（内部使用，不要照抄） */
+    toneHint?: string;
+    topicLine?: string;
 }
 export declare const PASS_TOKEN = "<pass/>";
 export declare function renderRecordLine(record: ChatRecord, selfName: string): string;

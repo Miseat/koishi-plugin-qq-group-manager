@@ -34,6 +34,7 @@ import { buildReplyPrompt, buildUserPrompt, renderRecordLine } from './prompt';
 import { ChatProvider } from './provider';
 import { pickImages, resolveImages } from './vision';
 import { selectMemoryBlocks, splitMemoryBlocks, tokenizeForMatch } from './memory';
+import { selectContext, type MemoryAnchor } from './pools';
 import { NameResolver, MemberIdentity } from '../core/names';
 import { renderMessage, RenderedImage, truncate } from '../core/text';
 import { AiHookRegistry, AiHookContext } from './hooks';
@@ -482,6 +483,11 @@ export class AiEngine {
   private get maxReplyChars(): number {
     const value = Number(this.config.aiMaxReplyChars ?? 120);
     return Math.max(20, Math.min(500, Number.isFinite(value) ? value : 120));
+  }
+
+  /** 上下文分区随记忆库一起启用；记忆关掉时不额外读文件、不加标签。 */
+  private get poolContextEnabled(): boolean {
+    return !!this.config.enableMemory && this.config.memoryInAi !== false;
   }
 
   private get debugPrompt(): boolean {
@@ -1241,8 +1247,12 @@ export class AiEngine {
 
   // ---------------------------------------------------------------- 记忆
 
-  private async loadMemories(record: ChatRecord, state: GroupState, session?: any): Promise<string[]> {
-    if (!this.config.enableMemory || this.config.memoryInAi === false) return [];
+  private async loadMemoryContext(
+    record: ChatRecord,
+    state: GroupState,
+    session?: any,
+  ): Promise<{ memories: string[]; blocks: MemoryAnchor[] }> {
+    if (!this.config.enableMemory || this.config.memoryInAi === false) return { memories: [], blocks: [] };
     let content = '';
     try {
       // 按作用域读对应文件：群聊读该群，私聊读该用户
@@ -1251,19 +1261,25 @@ export class AiEngine {
         : null;
       content = await this.host.readMemoryFile(scope);
     } catch {
-      return [];
+      return { memories: [], blocks: [] };
     }
-    const blocks = splitMemoryBlocks(content)
-      .map((item) => ({ ...item, text: memoryBlockBody(item.text) }))
-      .filter((item) => item.text);
-    if (!blocks.length) return [];
+    const rawBlocks = splitMemoryBlocks(content);
+    const blocks: MemoryAnchor[] = rawBlocks.map((item) => {
+      const body = memoryBlockBody(item.text);
+      return {
+        text: body,
+        category: memoryBlockCategory(item.text),
+        index: item.index,
+      };
+    }).filter((item) => item.text);
+    if (!blocks.length) return { memories: [], blocks: [] };
     const recent = state.records.slice(-3).map((item) => item.text);
-    const selected = selectMemoryBlocks(blocks, [record.text, ...recent], {
+    const selected = selectMemoryBlocks(rawBlocks.map((item) => ({ ...item, text: memoryBlockBody(item.text) })), [record.text, ...recent], {
       limit: 3,
       minScore: 0.12,
       maxChars: 160,
     });
-    return selected.map((item) => item.text);
+    return { memories: selected.map((item) => item.text), blocks };
   }
 
   // ---------------------------------------------------------------- 主流程
@@ -1376,7 +1392,22 @@ export class AiEngine {
 
     try {
       const allowPass = !mention && !followup;
-      const memories = await this.loadMemories(record, state, session);
+      const memory = await this.loadMemoryContext(record, state, session);
+      const contextRecords = this.clampContext(state.records);
+      // 记忆库开启时，把上下文按长期记忆锚点分池，只挑相关的旧消息 + 最近几条。
+      const pools = this.poolContextEnabled
+        ? selectContext(contextRecords, memory.blocks, record, this.now(), {
+          recentKeep: 6,
+          relevant: 8,
+          max: this.contextWindow,
+        })
+        : null;
+      if (pools && this.debugPrompt) {
+        this.host.logger.info(
+          `[ai-pools] counts=${pools.counts.join('/')} kept=${pools.records.length}/${contextRecords.length}`
+          + ` tone=${pools.current.tone} topic=${pools.current.topic} type=${pools.current.type}`,
+        );
+      }
       const hookCtx: AiHookContext = {
         session,
         groupId: String(session.guildId),
@@ -1391,16 +1422,19 @@ export class AiEngine {
         selfName: this.selfName,
         persona: personaOverride || this.personaPrompt,
         groupId: String(session.guildId),
-        records: this.clampContext(state.records),
+        records: pools ? pools.records : contextRecords,
         current: record,
         mention,
         followup,
         allowPass,
-        memories,
+        memories: memory.memories,
         maxReplyChars: this.maxReplyChars,
         styleSections,
         webSearch,
         webSearchEnabled: this.config.aiWebSearchEnabled !== false,
+        tags: pools?.tags,
+        toneHint: pools?.toneHint,
+        topicLine: pools?.topicLine,
       };
 
       const prompt = buildReplyPrompt(promptInput);

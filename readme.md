@@ -181,6 +181,8 @@ npm i @nestim/koishi-plugin-qq-group-manager
 | `@nestim/koishi-plugin-qqgm-chat-style` | 聊天风格：一个主风格 + 多个按概率随机叠加的追加风格 | [npm](https://www.npmjs.com/package/@nestim/koishi-plugin-qqgm-chat-style) · [GitHub](https://github.com/Miseat/koishi-plugin-qqgm-chat-style) |
 | `@nestim/koishi-plugin-qqgm-meme` | 表情包：AI 用 `[表情: 情绪]` 抽图，按概率补在文字后面 | [npm](https://www.npmjs.com/package/@nestim/koishi-plugin-qqgm-meme) · [GitHub](https://github.com/Miseat/koishi-plugin-qqgm-meme) |
 | `@nestim/koishi-plugin-qqgm-private` | 私聊：AI 自动回复 + 定时主动私发 | [npm](https://www.npmjs.com/package/@nestim/koishi-plugin-qqgm-private) · [GitHub](https://github.com/Miseat/koishi-plugin-qqgm-private) |
+| `@nestim/koishi-plugin-qqgm-memory` | 记忆库管理：SQLite 查看/搜索/迁移（主插件切 `memoryBackend: sqlite` 后接管数据） | [npm](https://www.npmjs.com/package/@nestim/koishi-plugin-qqgm-memory) · [GitHub](https://github.com/Miseat/koishi-plugin-qqgm-memory) |
+| `@nestim/koishi-plugin-qqgm-webui` | 图形化管理台：Bot 状态、插件、监控、记忆库、主插件/附属配置、实时日志 | [npm](https://www.npmjs.com/package/@nestim/koishi-plugin-qqgm-webui) · [GitHub](https://github.com/Miseat/koishi-plugin-qqgm-webui) |
 
   定时提醒（`[提醒] 明天 8 点 开会`）**内建在本插件里**，不需要额外安装。
 

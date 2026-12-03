@@ -10,8 +10,10 @@
  */
 
 import type { ChatRecord } from './state';
+import type { MessageTag } from './pools';
 import { roleLabel } from '../core/names';
 import { truncate } from '../core/text';
+import { renderTag } from './pools';
 
 export interface PromptInput {
   selfName: string;
@@ -30,6 +32,11 @@ export interface PromptInput {
   webSearch?: string;
   /** 是否启用联网搜索（用于提示模型正确理解搜索结果） */
   webSearchEnabled?: boolean;
+  /** 消息标签：开启记忆库后由上下文分区生成 */
+  tags?: Map<string, MessageTag>;
+  /** 当前这条的语气/话题提示（内部使用，不要照抄） */
+  toneHint?: string;
+  topicLine?: string;
 }
 
 export const PASS_TOKEN = '<pass/>';
@@ -101,6 +108,9 @@ export function buildSystemPrompt(input: PromptInput): string {
   lines.push('');
   lines.push('必须遵守：');
   for (const rule of RULE_LINES) lines.push(`- ${rule}`);
+  if (input.tags?.size) {
+    lines.push('- 每条消息开头的 [时间·相对日][话题][语气][类型] 是系统内部标注，不是消息内容：不要照抄，也不要提起这些标签。');
+  }
   lines.push(`- 控制在 ${Math.max(20, input.maxReplyChars)} 个字以内，通常一两句话就够。`);
   if (input.webSearchEnabled) {
     lines.push('- 系统会在需要时提供【联网搜索结果】；有就直接参考，没有就按已有知识回答，不要说自己“没法上网”或“被限制”。');
@@ -124,13 +134,27 @@ export function buildUserPrompt(input: PromptInput): string {
   const selfName = input.selfName;
   const history = input.records.filter((item) => item !== input.current && item.id !== input.current.id);
   const lines: string[] = [];
+  const lineOf = (record: ChatRecord): string => {
+    const tagged = input.tags?.get(String(record.id));
+    return tagged ? `${renderTag(tagged)} ${renderRecordLine(record, selfName)}` : renderRecordLine(record, selfName);
+  };
 
   lines.push('【最近消息】（按时间顺序，越靠下越新）');
   lines.push('格式：昵称(角色#QQ号)。#号是唯一身份，昵称重复时靠 #号区分；（你）标记的是你自己的发言。');
+  if (input.tags?.size) {
+    lines.push('开头方括号依次是：时间·相对日、话题、语气、类型。它们只帮你理解语境，不要写进回复。');
+  }
   if (history.length) {
-    for (const record of history) lines.push(renderRecordLine(record, selfName));
+    for (const record of history) lines.push(lineOf(record));
   } else {
     lines.push('(没有更早的消息)');
+  }
+
+  if (input.topicLine || input.toneHint) {
+    lines.push('');
+    lines.push('【当前语境】（内部判断，不要照抄）');
+    if (input.topicLine) lines.push(`- ${input.topicLine}`);
+    if (input.toneHint) lines.push(`- ${input.toneHint}`);
   }
 
   if (input.webSearch?.trim()) {
@@ -140,7 +164,7 @@ export function buildUserPrompt(input: PromptInput): string {
 
   lines.push('');
   lines.push('【当前消息】（你只需要回应这一条）');
-  lines.push(renderRecordLine(input.current, selfName));
+  lines.push(lineOf(input.current));
   if (input.mention) lines.push('（这条消息 @ 了你或叫了你的名字）');
   if (input.followup) lines.push('（这是刚才点名话题的继续追问）');
 

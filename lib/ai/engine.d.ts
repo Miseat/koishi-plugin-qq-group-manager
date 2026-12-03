@@ -112,6 +112,8 @@ export declare class AiEngine {
     private activePersona;
     private get personaPrompt();
     private get maxReplyChars();
+    /** 上下文分区随记忆库一起启用；记忆关掉时不额外读文件、不加标签。 */
+    private get poolContextEnabled();
     private get debugPrompt();
     /**
      * 历史上下文按字数裁剪（aiContextMaxChars，0=不限）。
@@ -194,7 +196,7 @@ export declare class AiEngine {
     private startFollowup;
     private bumpFollowup;
     private getFollowup;
-    private loadMemories;
+    private loadMemoryContext;
     /**
      * 被 @ 但处于模型调用冷却时，在群里提示还剩多久。
      *
