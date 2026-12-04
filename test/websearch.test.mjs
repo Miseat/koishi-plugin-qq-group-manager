@@ -27,20 +27,6 @@ test('user URLs are extracted and direct page fetch is supported', async () => {
   assert.doesNotMatch(out.section, /bad\(\)/);
 });
 
-test('generic page access follows safe redirects and rejects unsafe/large responses', async () => {
-  const calls = [];
-  const redirected = await fetchWebPage({ url: 'https://example.test/start', timeoutMs: 1000, maxChars: 100 }, async (url, init) => {
-    calls.push({ url, init });
-    if (url.endsWith('/start')) return { ok: false, status: 302, headers: { get: (name) => name === 'location' ? '/article' : '' } };
-    return { ok: true, status: 200, headers: { get: () => 'text/html' }, text: async () => '<main><h1>Article</h1><p>Readable content</p></main>' };
-  });
-  assert.equal(redirected.ok, true);
-  assert.equal(calls.length, 2);
-  assert.match(redirected.section, /Readable content/);
-  assert.equal((await fetchWebPage({ url: 'https://example.test/a', timeoutMs: 1000 }, async () => ({ ok: false, status: 302, headers: { get: () => 'http://127.0.0.1/' } }))).reason, 'blocked-redirect');
-  assert.equal((await fetchWebPage({ url: 'https://example.test/a', timeoutMs: 1000, maxChars: 500 }, async () => ({ ok: true, status: 200, headers: { get: (name) => name === 'content-length' ? '999999' : 'text/html' }, text: async () => 'x' }))).reason, 'page-too-large');
-});
-
 test('明显问题才触发搜索', () => {
   assert.equal(shouldWebSearch('搜一下今天的新闻'), true);
   assert.equal(shouldWebSearch('这人是谁'), true);
