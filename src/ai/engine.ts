@@ -36,14 +36,19 @@ import { pickImages, resolveImages } from './vision';
 import { selectMemoryBlocks, splitMemoryBlocks, tokenizeForMatch } from './memory';
 import { selectContext, type MemoryAnchor } from './pools';
 import { NameResolver, MemberIdentity } from '../core/names';
-import { renderMessage, RenderedImage, truncate } from '../core/text';
+import { renderMessage, RenderedImage, RenderedQuote, truncate } from '../core/text';
 import { AiHookRegistry, AiHookContext } from './hooks';
+import { parseReplyTarget, resolveReplyTarget } from './reply-target';
 import {
   buildSearchQuery,
   fetchWebSearch,
   shouldWebSearch,
   WebSearchMode,
 } from './websearch';
+
+/** AI 回复的拟人总时长（黑盒，不暴露配置）：从收到消息到发出，落在 2–6 秒。 */
+const AI_HUMAN_DELAY_MIN_MS = 2_000;
+const AI_HUMAN_DELAY_MAX_MS = 6_000;
 
 export interface AiHost {
   config: any;
@@ -57,7 +62,7 @@ export interface AiHost {
   extractImages(session: any): RenderedImage[];
   fetchQuotedImages?(session: any, quote: any): Promise<RenderedImage[]>;
   resolveImage(ref: string, session: any): Promise<string>;
-  sendReply(session: any, text: string): Promise<void>;
+  sendReply(session: any, text: string, options?: { quoteId?: string }): Promise<void>;
   /** 发送系统提示（不引用、不进入 AI 上下文），用于冷却提示等 */
   sendNotice?(session: any, text: string): Promise<void>;
   /** 写入自动归纳记忆：add = 新条目；remove = 需要被压缩替换掉的旧条目 */
@@ -92,6 +97,8 @@ function cleanReply(text: string, selfName: string): string {
     // 防止模型输出被平台解析成图片/CQ 码（h.text 本身不解析，这里只是保持干净）
     .replace(/\[CQ:[^\]]+\]/gi, '')
     .replace(/<img\b[^>]*>/gi, '')
+    // 模型偶尔会漏掉闭合或写错格式，残留的回复标签不能进入正文
+    .replace(/<\/?reply\b[^>]*>/gi, '')
     .trim();
   // 去掉模型自作主张的「自称：」前缀
   const prefix = new RegExp(`^\\s*${selfName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*[:：]\\s*`, 'i');
@@ -615,7 +622,7 @@ export class AiEngine {
   }
 
   /** 机器人自己发出的消息：写回上下文，解决"说完就忘" */
-  recordSelf(session: any, text: string, id?: string): void {
+  recordSelf(session: any, text: string, id?: string, quote?: RenderedQuote): void {
     const key = this.groupKey(session);
     if (!key || !text?.trim()) return;
     const state = this.state.get(key);
@@ -627,6 +634,7 @@ export class AiEngine {
         role: 'unknown',
         text: String(text).trim(),
         images: [],
+        quote,
         mentions: [],
         atBot: false,
         self: true,
@@ -1485,8 +1493,29 @@ export class AiEngine {
         return;
       }
 
-      let finalRaw = raw;
-      if (!webSearch && this.shouldReviseWithSearch(raw)) {
+      // 模型可以用 <reply to="#索引"> 指定回复哪一条；不指定就默认当前消息
+      const parsed = parseReplyTarget(raw);
+      if (!parsed.text || PASS_RE.test(parsed.text)) {
+        state.counter = 0;
+        this.log('ai-pass', {
+          by: 'model',
+          trigger: decision.reason,
+          latencyMs: this.now() - startedAt,
+        }, session);
+        return;
+      }
+      const resolved = resolveReplyTarget(prompt.indexMap, record, parsed.index);
+      if (parsed.explicit && !resolved.valid) {
+        this.log('ai-reply-target', {
+          ok: false,
+          index: parsed.index,
+          reason: resolved.reason,
+        }, session);
+      }
+      let finalRaw = parsed.text;
+      let targetRecord = resolved.record;
+      let targetExplicit = parsed.explicit && resolved.valid;
+      if (!webSearch && this.shouldReviseWithSearch(finalRaw)) {
         const revisedSearch = await this.webSearch(record, session, true);
         if (revisedSearch) {
           const revisedInput = { ...promptInput, webSearch: revisedSearch };
@@ -1503,9 +1532,23 @@ export class AiEngine {
             groupId: String(session.guildId),
             trigger: 'revise',
           });
-          if (revised.ok && revised.text && !PASS_RE.test(revised.text.trim())) {
-            finalRaw = revised.text.trim();
-            this.log('web-search', { ok: true, revised: true, query: buildSearchQuery(record.text) }, session);
+          if (revised.ok && revised.text) {
+            const revisedParsed = parseReplyTarget(revised.text);
+            if (revisedParsed.text && !PASS_RE.test(revisedParsed.text)) {
+              const revisedResolved = resolveReplyTarget(prompt.indexMap, record, revisedParsed.index);
+              if (revisedParsed.explicit && !revisedResolved.valid) {
+                this.log('ai-reply-target', {
+                  ok: false,
+                  index: revisedParsed.index,
+                  reason: revisedResolved.reason,
+                  phase: 'revise',
+                }, session);
+              }
+              finalRaw = revisedParsed.text;
+              targetRecord = revisedResolved.record;
+              targetExplicit = revisedParsed.explicit && revisedResolved.valid;
+              this.log('web-search', { ok: true, revised: true, query: buildSearchQuery(record.text) }, session);
+            }
           }
         }
       }
@@ -1538,17 +1581,38 @@ export class AiEngine {
         traceId,
         groupId: String(session.guildId),
         chars: finalText.length,
+        replyTo: String(targetRecord.id || ''),
+        replyTarget: targetExplicit ? 'explicit' : 'current',
         at: renderedAt,
         renderedMs: Math.max(0, renderedAt - renderStartedAt),
         totalMs: renderedAt - startedAt,
       });
       const selfId = `self-${this.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      // 只有回复历史里的另一条时才写入引用，避免每条自身发言都重复当前消息
+      const quote: RenderedQuote | undefined = targetRecord && targetRecord.id !== record.id
+        ? {
+          id: String(targetRecord.id || ''),
+          userId: String(targetRecord.userId || ''),
+          name: String(targetRecord.name || record.name || ''),
+          text: String(targetRecord.text || '').slice(0, 200),
+          images: [],
+        }
+        : undefined;
+      const quoteId = targetExplicit && targetRecord.id ? String(targetRecord.id) : '';
+      // 拟人延迟（黑盒）：从收到消息算起，总回复时长落在 2–6 秒；
+      // 模型/渲染已经用掉的时间会抵扣，不额外叠加，避免慢模型更慢。
+      const humanTargetMs = AI_HUMAN_DELAY_MIN_MS
+        + Math.round(Math.random() * (AI_HUMAN_DELAY_MAX_MS - AI_HUMAN_DELAY_MIN_MS));
+      const humanDelayMs = Math.max(0, humanTargetMs - (this.now() - startedAt));
+      if (humanDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, humanDelayMs));
+      }
       // 先写入上下文再发送：发送等待期间用户追问，也能看到这句；失败再撤回
-      this.recordSelf(session, finalText, selfId);
+      this.recordSelf(session, finalText, selfId, quote);
       const sendStartedAt = this.now();
       let sendError: any = null;
       try {
-        await this.host.sendReply(session, finalText);
+        await this.host.sendReply(session, finalText, quoteId ? { quoteId } : undefined);
       } catch (error: any) {
         sendError = error;
         this.removeSelfRecord(session, selfId);
@@ -1559,8 +1623,11 @@ export class AiEngine {
           traceId,
           groupId: String(session.guildId),
           ok: !sendError,
+          replyTo: String(targetRecord.id || ''),
+          replyTarget: targetExplicit ? 'explicit' : 'current',
           sendMs: sentAt - sendStartedAt,
           e2eMs: sentAt - startedAt,
+          humanDelayMs,
           error: sendError ? String(sendError.message || sendError) : undefined,
           at: sentAt,
         });
@@ -1574,9 +1641,12 @@ export class AiEngine {
         ok: true,
         trigger: decision.reason,
         latencyMs: this.now() - startedAt,
+        humanDelayMs,
         images: images.length,
         degradedToText: !!result.degradedToText,
         chars: finalText.length,
+        replyTo: String(targetRecord.id || ''),
+        replyTarget: targetExplicit ? 'explicit' : 'current',
         tokens: usageText(result.usage) || undefined,
         preview: finalText.slice(0, 60),
       }, session);

@@ -13,7 +13,7 @@
  */
 import { AiState, ChatRecord } from './state';
 import { ChatProvider } from './provider';
-import { RenderedImage } from '../core/text';
+import { RenderedImage, RenderedQuote } from '../core/text';
 import { AiHookRegistry } from './hooks';
 export interface AiHost {
     config: any;
@@ -27,7 +27,9 @@ export interface AiHost {
     extractImages(session: any): RenderedImage[];
     fetchQuotedImages?(session: any, quote: any): Promise<RenderedImage[]>;
     resolveImage(ref: string, session: any): Promise<string>;
-    sendReply(session: any, text: string): Promise<void>;
+    sendReply(session: any, text: string, options?: {
+        quoteId?: string;
+    }): Promise<void>;
     /** 发送系统提示（不引用、不进入 AI 上下文），用于冷却提示等 */
     sendNotice?(session: any, text: string): Promise<void>;
     /** 写入自动归纳记忆：add = 新条目；remove = 需要被压缩替换掉的旧条目 */
@@ -129,7 +131,7 @@ export declare class AiEngine {
     /** 追加一条系统注记（复读等），不进计数、不触发 */
     note(text: string, groupKey?: string, session?: any): void;
     /** 机器人自己发出的消息：写回上下文，解决"说完就忘" */
-    recordSelf(session: any, text: string, id?: string): void;
+    recordSelf(session: any, text: string, id?: string, quote?: RenderedQuote): void;
     /** 主动话题等非 handle 路径发消息后，补一条自身发言到上下文 */
     recordSelfText(groupId: string, text: string): void;
     /** 发送失败时撤回预先写入的自身发言，避免上下文出现没发出去的话 */

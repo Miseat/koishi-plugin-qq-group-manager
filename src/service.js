@@ -2368,16 +2368,20 @@ class QQGroupManagerService extends koishi_1.Service {
     resolveImage(ref, session) {
         return this.resolveImageReferenceToDataUrl(ref, session);
     }
-    /** AI 回复发送：按 aiQuoteReplyMode 决定是否引用触发消息，失败则退化为纯文本 */
-    async sendReply(session, text) {
+    /** AI 回复发送：显式指定 quoteId 时一定引用该消息；否则按 aiQuoteReplyMode 决定是否引用触发消息 */
+    async sendReply(session, text, options = {}) {
         if (!text)
             return;
+        const explicitQuoteId = String(options?.quoteId || '').trim();
         const mode = String(this.config?.aiQuoteReplyMode || 'random');
         const probability = Math.min(1, Math.max(0, Number(this.config?.aiQuoteReplyProbability ?? 0.5)));
-        const shouldQuote = !!session.messageId && (mode === 'always' || (mode === 'random' && Math.random() < probability));
+        const quoteId = explicitQuoteId || session.messageId;
+        const shouldQuote = !!quoteId && (!!explicitQuoteId
+            || mode === 'always'
+            || (mode === 'random' && Math.random() < probability));
         if (shouldQuote) {
             try {
-                await session.send([koishi_1.h.quote(session.messageId), koishi_1.h.text(text)]);
+                await session.send([koishi_1.h.quote(quoteId), koishi_1.h.text(text)]);
                 return;
             }
             catch (error) {
