@@ -65,12 +65,12 @@ export const Config = Schema.intersect([
         memoryBackend: Schema.union([
             Schema.const('md').description('传统 MD 文件（默认，兼容现有 Memory_*.md）'),
             Schema.const('sqlite').description('SQLite（需要 qqgm-memory 管理/迁移；切换前请备份）'),
-        ]).default('md').description('记忆存储后端。默认 md；切到 sqlite 后由 qqgm-memory 管理。'),
+        ]).default('md').description('记忆存储后端。默认 md；切到 sqlite 后由 qqgm-memory 管理。databaseBackend=qqgm-sqlite 时此项忽略。'),
         memoryDbFile: Schema.string().default('data/qqgm-memory.sqlite').description('SQLite 记忆库文件（相对 Koishi 数据目录）。'),
         memoryFileName: Schema.string().default('Memory.md').description('记忆库基础文件名（保存在 Koishi 数据目录）。按作用域分文件时用它作为前缀，例如 Memory.md → Memory_123456_群聊.md。'),
         memoryPerScope: Schema.boolean().default(true).description('按私聊/群聊分开存储：群聊写 Memory_<群号>_群聊.md，私聊写 Memory_<QQ号>_私聊.md。关闭则所有会话共用单文件（旧行为）。'),
         memoryInAi: Schema.boolean().default(true).description('AI 回复/识图时是否参考记忆库内容（只读当前会话对应的文件）。'),
-        memoryAutoLearn: Schema.boolean().default(false).description('自动归纳：上下文挤满后，把被挤出的消息交给外部学习插件总结成记忆。这里只负责抛出事件，实际归纳由 qqgm-memory-learn 完成。'),
+        memoryAutoLearn: Schema.boolean().default(false).description('自动归纳：上下文挤满后，把被挤出的消息总结成记忆。归纳逻辑已内置在主插件，不再需要额外插件。'),
         memoryAutoLearnGroups: Schema.array(String).role('table').default([]).description('自动归纳生效的群号/QQ号白名单；留空表示全部生效。'),
         memoryLearnIdleHours: Schema.natural().min(1).max(72).default(8).description('空闲兜底：距最后一条消息超过这么多小时且期间有新消息，就归纳一次。一直没新消息则不触发。'),
         memoryLearnThresholdScale: Schema.number().min(1).max(10).step(0.5).default(1).description('归纳阈值 = aiContextWindow × 该倍数。填 1 表示攒满一个上下文窗口就归纳。'),
@@ -91,6 +91,12 @@ export const Config = Schema.intersect([
         banKickOnJoin: Schema.boolean().default(true).description('有人入群时是否自动比对黑名单，命中则立即踢出并提示。'),
         banRecordOnKick: Schema.boolean().default(true).description('有人被移出群聊时是否自动把被踢者加入黑名单。只处理明确判定为「被踢」的事件（subtype=passive/kick），主动退群（leave/quit）与 subtype 缺失一律不记录；bot 自己永不记入。设为 false 则关闭该自动拉黑，只保留手动 [ban]。'),
     }).description('黑名单'),
+    Schema.object({
+        databaseBackend: Schema.union([
+            Schema.const('builtin').description('内置：记忆按 memoryBackend，黑名单用 banMember_*.md，词库用本页配置'),
+            Schema.const('qqgm-sqlite').description('统一数据库：需先安装并启用 qqgm-sqlite 插件；记忆/黑名单/词库写入同一个 SQLite'),
+        ]).default('builtin').description('存储后端。切到 qqgm-sqlite 后，记忆库、黑名单、违禁词/强关键词/白名单词统一走 qqgm-sqlite；未检测到该插件时自动回退内置存储。'),
+    }).description('数据库'),
     Schema.object({
         enableSelfGag: Schema.boolean().default(true).description('启用口球娱乐：普通成员对自己使用 mute/gag 时随机 1~60 分钟禁言。'),
         enableUnauthorizedMutePunish: Schema.boolean().default(true).description('启用违规惩罚：普通成员反复尝试禁言他人时禁言本人。'),
@@ -205,6 +211,10 @@ export const Config = Schema.intersect([
 ]);
 export function apply(ctx: Context, config: any) {
     const service = new QQGroupManagerService(ctx, config);
+    // 所有插件加载完再探测统一数据库，避免 qqgm-sqlite 晚于主插件挂载
+    ctx.on('ready', () => {
+        service.initDatabase();
+    });
     const dispose = ctx.permissions.define('qqgm-admin', {
         check: async (_data, session) => {
             const result = await service.canUseAdminCommand(session);
