@@ -106,6 +106,8 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     banKickOnJoin: Schema<boolean, boolean>;
     banRecordOnKick: Schema<boolean, boolean>;
 }> | Schemastery.ObjectS<{
+    databaseBackend: Schema<"builtin" | "qqgm-sqlite", "builtin" | "qqgm-sqlite">;
+}> | Schemastery.ObjectS<{
     enableSelfGag: Schema<boolean, boolean>;
     enableUnauthorizedMutePunish: Schema<boolean, boolean>;
     unauthorizedMuteAttemptThreshold: Schema<number, number>;
@@ -288,6 +290,8 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     banCommand: string;
     banKickOnJoin: boolean;
     banRecordOnKick: boolean;
+} & {
+    databaseBackend: "builtin" | "qqgm-sqlite";
 } & {
     enableSelfGag: boolean;
     enableUnauthorizedMutePunish: boolean;

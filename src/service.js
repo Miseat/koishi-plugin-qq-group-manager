@@ -129,6 +129,10 @@ class QQGroupManagerService extends koishi_1.Service {
     /** 记忆库写锁：串行化「读整档→改→整写」，防止并发写互相覆盖 */
     _memoryWriteLock = Promise.resolve();
     _memoryStore = null;
+    /** databaseBackend=qqgm-sqlite 但服务缺失时只提示一次 */
+    _dbBackendWarned = false;
+    /** 词库是否已从配置同步到统一库 */
+    _dbWordsSynced = false;
     /** 待审入群申请的落盘去抖定时器 */
     _pendingJoinSaveTimer = null;
     /** 待审单落盘串行化（防止 dispose 与去抖写同时进行） */
@@ -723,13 +727,22 @@ class QQGroupManagerService extends koishi_1.Service {
         }
         return lines.join('\n');
     }
+    blacklistScope(session) {
+        return { kind: 'group', id: this.normalizeGuildId(session && session.guildId) || 'unknown' };
+    }
     async getBlacklist(session) {
+        const db = this.getQqgmDb();
+        if (db && db.listBlacklist)
+            return db.listBlacklist(this.blacklistScope(session));
         return this.parseBlacklist(await this.readBlacklistFile(session));
     }
     async isBlacklisted(session, qq) {
         const id = String(qq ?? '').trim();
         if (!id)
             return false;
+        const db = this.getQqgmDb();
+        if (db && db.isBlacklisted)
+            return db.isBlacklisted(this.blacklistScope(session), id);
         return (await this.getBlacklist(session)).some((e) => e.qq === id);
     }
     /** 加入本群黑名单。返回 { ok, message } */
@@ -737,6 +750,13 @@ class QQGroupManagerService extends koishi_1.Service {
         const id = String(qq ?? '').trim();
         if (!/^\d{5,12}$/.test(id))
             return { ok: false, message: 'QQ 号格式不正确。' };
+        const db = this.getQqgmDb();
+        if (db && db.addBlacklist) {
+            const ok = db.addBlacklist(this.blacklistScope(session), { qq: id, name: String(name ?? '').trim() });
+            return ok
+                ? { ok: true, message: `已将 ${id} 加入黑名单` }
+                : { ok: false, message: '该成员已在黑名单中。' };
+        }
         const list = await this.getBlacklist(session);
         if (list.some((e) => e.qq === id))
             return { ok: false, message: '该成员已在黑名单中。' };
@@ -748,6 +768,13 @@ class QQGroupManagerService extends koishi_1.Service {
     /** 从本群黑名单移除。返回 { ok, message } */
     async removeFromBlacklist(session, qq) {
         const id = String(qq ?? '').trim();
+        const db = this.getQqgmDb();
+        if (db && db.removeBlacklist) {
+            const ok = db.removeBlacklist(this.blacklistScope(session), id);
+            return ok
+                ? { ok: true, message: `已将 ${id} 移出黑名单` }
+                : { ok: false, message: `删除失败，未找到人员 ${id}` };
+        }
         const list = await this.getBlacklist(session);
         const next = list.filter((e) => e.qq !== id);
         if (next.length === list.length)
@@ -855,8 +882,51 @@ class QQGroupManagerService extends koishi_1.Service {
         const gid = String(session.guildId || '').trim();
         return gid ? { kind: 'group', id: gid } : null;
     }
-    /** 按配置懒加载 SQLite 记忆库；失败自动回退 MD，不影响主流程。 */
+    /** 启动完成后主动探测一次统一库，并把词库同步进去。 */
+    initDatabase() {
+        const db = this.getQqgmDb();
+        if (db)
+            this._logger.info('[db] 已连接 qqgm-sqlite 统一数据库');
+    }
+    /** 运行时探测 qqgm-sqlite；只有 databaseBackend=qqgm-sqlite 且服务存在时才返回。 */
+    getQqgmDb() {
+        if (String(this.config.databaseBackend || 'builtin') !== 'qqgm-sqlite')
+            return null;
+        let db = null;
+        try {
+            db = this.ctx.root.get('qqgmDb') || this.ctx.get('qqgmDb') || null;
+        }
+        catch {
+            db = null;
+        }
+        if (!db) {
+            if (!this._dbBackendWarned) {
+                this._dbBackendWarned = true;
+                this._logger.warn('[db] databaseBackend=qqgm-sqlite，但未检测到 qqgm-sqlite 服务，已回退内置存储');
+            }
+            return null;
+        }
+        if (!this._dbWordsSynced) {
+            try {
+                db.syncWordRules(this.config);
+                this._dbWordsSynced = true;
+            }
+            catch (error) {
+                this._logger.warn(`[db] 词库同步到 qqgm-sqlite 失败：${String(error)}`);
+            }
+        }
+        return db;
+    }
+    /** 按配置懒加载记忆库；统一库优先，其次 SQLite，最后 MD。 */
     getMemoryStore() {
+        const db = this.getQqgmDb();
+        if (db && db.memory) {
+            if (this._memoryStore !== db.memory) {
+                this._memoryStore = db.memory;
+                this._logger.info('[memory] 使用 qqgm-sqlite 统一数据库');
+            }
+            return this._memoryStore;
+        }
         if (String(this.config.memoryBackend || 'md') !== 'sqlite')
             return null;
         if (this._memoryStore)
@@ -2373,25 +2443,22 @@ class QQGroupManagerService extends koishi_1.Service {
     resolveModerationPolicy(session) {
         const currentGuild = this.normalizeGuildId(session.guildId);
         const rule = this.config.groupRules.find((item) => this.normalizeGuildId(item.guildId) === currentGuild);
-        if (!rule) {
-            return {
-                bannedWords: this.config.bannedWords,
-                strongKeywords: this.config.strongKeywords ?? [],
-                whitelistKeywords: [],
-                whitelistOnlyOwners: false,
-                blockCardMessage: this.config.blockCardMessage,
-                blockForwardMessage: this.config.blockForwardMessage,
-                autoDeleteViolation: this.config.autoDeleteViolation,
-                sendViolationNotice: this.config.sendViolationNotice,
-                enableAutoMute: this.config.enableAutoMute,
-                autoMuteThreshold: this.config.autoMuteViolationThreshold,
-                autoMuteMinutes: this.config.autoMuteMinutes,
-                enableAutoKick: this.config.enableAutoKick,
-                autoKickThreshold: this.config.autoKickViolationThreshold,
-                violationWindowMinutes: this.config.autoViolationWindowMinutes,
-            };
-        }
-        return {
+        const policy = !rule ? {
+            bannedWords: this.config.bannedWords,
+            strongKeywords: this.config.strongKeywords ?? [],
+            whitelistKeywords: [],
+            whitelistOnlyOwners: false,
+            blockCardMessage: this.config.blockCardMessage,
+            blockForwardMessage: this.config.blockForwardMessage,
+            autoDeleteViolation: this.config.autoDeleteViolation,
+            sendViolationNotice: this.config.sendViolationNotice,
+            enableAutoMute: this.config.enableAutoMute,
+            autoMuteThreshold: this.config.autoMuteViolationThreshold,
+            autoMuteMinutes: this.config.autoMuteMinutes,
+            enableAutoKick: this.config.enableAutoKick,
+            autoKickThreshold: this.config.autoKickViolationThreshold,
+            violationWindowMinutes: this.config.autoViolationWindowMinutes,
+        } : {
             bannedWords: rule.bannedWords,
             strongKeywords: (Array.isArray(rule.strongKeywords) && rule.strongKeywords.length)
                 ? rule.strongKeywords
@@ -2409,6 +2476,19 @@ class QQGroupManagerService extends koishi_1.Service {
             autoKickThreshold: rule.autoKickThreshold ?? this.config.autoKickViolationThreshold,
             violationWindowMinutes: rule.autoViolationWindowMinutes ?? this.config.autoViolationWindowMinutes,
         };
+        const db = this.getQqgmDb();
+        if (db && db.getWordRules) {
+            try {
+                const words = db.getWordRules({ kind: 'group', id: currentGuild });
+                policy.bannedWords = words.bannedWords;
+                policy.strongKeywords = words.strongKeywords;
+                policy.whitelistKeywords = words.whitelistKeywords;
+            }
+            catch (error) {
+                this._logger.warn(`[db] 从 qqgm-sqlite 读取词库失败，使用配置：${String(error)}`);
+            }
+        }
+        return policy;
     }
     /**
      * 违禁词分档默认分值（可通过配置用 "关键词|分值" 或 {keyword,score} 覆盖）

@@ -2,6 +2,24 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 1.7.2
+
+统一数据库进入正式版（`1.7.1-1` 的预发布内容合并进主线）。
+
+### 新增
+
+- 新增可选 `databaseBackend`：
+  - `builtin`（默认）：保持原行为，记忆按 `memoryBackend`，黑名单用 `banMember_*.md`，词库用配置；
+  - `qqgm-sqlite`：安装并启用 qqgm-sqlite 后，记忆库、黑名单、违禁词/强关键词/白名单词统一走同一个 SQLite。
+- 未检测到 qqgm-sqlite 服务时自动回退 `builtin`，只提示一次，不影响启动。
+- 词库仍可在 WebUI 配置页编辑；主插件启动时把全局和分群规则同步进统一库，保留「群规则存在则不继承全局违禁词、强关键词为空回退全局」的原有语义。
+- 黑名单的 `[ban]` / `[unban]` / `[banlist]` 流程不变，只是存储从文件换成数据库。
+- 记忆库的 `[memory]` 与 AI 读写流程不变，只是存储从 MD/SQLite 换成统一库。
+
+### 修正
+
+- `memoryAutoLearn` 描述去掉已删除的 qqgm-memory-learn 引用。
+
 ## 1.7.1
 
 ### 调整

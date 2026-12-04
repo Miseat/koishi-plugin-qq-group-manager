@@ -67,6 +67,10 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
     /** 记忆库写锁：串行化「读整档→改→整写」，防止并发写互相覆盖 */
     _memoryWriteLock: Promise<void>;
     _memoryStore: any;
+    /** databaseBackend=qqgm-sqlite 但服务缺失时只提示一次 */
+    _dbBackendWarned: boolean;
+    /** 词库是否已从配置同步到统一库 */
+    _dbWordsSynced: boolean;
     /** 待审入群申请的落盘去抖定时器 */
     _pendingJoinSaveTimer: any;
     /** 待审单落盘串行化（防止 dispose 与去抖写同时进行） */
@@ -167,8 +171,12 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
     parseBlacklist(content: any): any[];
     /** 序列化（保持人类可读，便于在 Explorer 里直接改） */
     serializeBlacklist(entries: any, groupId: any): string;
-    getBlacklist(session: any): Promise<any[]>;
-    isBlacklisted(session: any, qq: any): Promise<boolean>;
+    blacklistScope(session: any): {
+        kind: string;
+        id: any;
+    };
+    getBlacklist(session: any): Promise<any>;
+    isBlacklisted(session: any, qq: any): Promise<any>;
     /** 加入本群黑名单。返回 { ok, message } */
     addToBlacklist(session: any, qq: any, name: any): Promise<{
         ok: boolean;
@@ -209,7 +217,11 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
         kind: string;
         id: string;
     };
-    /** 按配置懒加载 SQLite 记忆库；失败自动回退 MD，不影响主流程。 */
+    /** 启动完成后主动探测一次统一库，并把词库同步进去。 */
+    initDatabase(): void;
+    /** 运行时探测 qqgm-sqlite；只有 databaseBackend=qqgm-sqlite 且服务存在时才返回。 */
+    getQqgmDb(): any;
+    /** 按配置懒加载记忆库；统一库优先，其次 SQLite，最后 MD。 */
     getMemoryStore(): any;
     readMemoryFile(scope: any): Promise<any>;
     writeMemoryFile(content: any, scope: any): Promise<void>;
