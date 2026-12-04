@@ -8,24 +8,7 @@ const {
   buildSearchQuery,
   formatWebSearchSection,
   fetchWebSearch,
-  extractUrls,
-  fetchWebPage,
 } = require('../lib/ai/websearch.js');
-
-test('user URLs are extracted and direct page fetch is supported', async () => {
-  assert.deepEqual(extractUrls('请看看 https://example.test/article。'), ['https://example.test/article']);
-  assert.equal((await fetchWebPage({ url: 'http://127.0.0.1/x', timeoutMs: 1000 }, async () => ({ ok: true }))).reason, 'blocked-host');
-  const out = await fetchWebPage({ url: 'https://example.test/article', timeoutMs: 1000, maxChars: 100 }, async () => ({
-    ok: true,
-    status: 200,
-    headers: { get: () => 'text/html; charset=utf-8' },
-    text: async () => '<html><title>Example</title><script>bad()</script><p>Hello world</p></html>',
-  }));
-  assert.equal(out.ok, true);
-  assert.match(out.section, /Example/);
-  assert.match(out.section, /Hello world/);
-  assert.doesNotMatch(out.section, /bad\(\)/);
-});
 
 test('明显问题才触发搜索', () => {
   assert.equal(shouldWebSearch('搜一下今天的新闻'), true);

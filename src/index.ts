@@ -184,7 +184,6 @@ export const Config = Schema.intersect([
         aiWebSearchTimeoutMs: Schema.natural().min(500).max(15000).default(4000).description('搜索请求超时（毫秒）。'),
         aiWebSearchMaxPerHour: Schema.natural().min(0).max(100).default(10).description('每个群每小时最多搜索次数；0=不限。命中缓存不占次数。'),
         aiWebSearchCacheMinutes: Schema.natural().min(0).max(1440).default(10).description('相同 query 的结果缓存分钟数；0=不缓存。'),
-        aiWebPageMaxChars: Schema.natural().min(500).max(20000).default(6000).description('用户提供网页最多读取的正文字符数；仅抓取 HTML/纯文本，不执行网页脚本。'),
         aiRequestTimeoutSeconds: Schema.natural().min(5).max(120).default(20).description('单次模型请求超时（秒）。'),
         aiDebugPrompt: Schema.boolean().default(false).description('调试：把最终系统提示词与用户提示词写入日志（排查"答非所问"时打开，平时关闭）。'),
         aiEnableDirectMentionTrigger: Schema.boolean().default(true).description('消息命中智能体名字时是否忽略阈值直接触发回复。'),

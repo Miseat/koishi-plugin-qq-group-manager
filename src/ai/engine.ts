@@ -40,9 +40,7 @@ import { renderMessage, RenderedImage, truncate } from '../core/text';
 import { AiHookRegistry, AiHookContext } from './hooks';
 import {
   buildSearchQuery,
-  extractUrls,
   fetchWebSearch,
-  fetchWebPage,
   shouldWebSearch,
   WebSearchMode,
 } from './websearch';
@@ -1779,18 +1777,16 @@ export class AiEngine {
     if (mode === 'off') return '';
     const text = String(record.text || '');
     if (!force && !shouldWebSearch(text, mode)) return '';
-    const urls = extractUrls(text);
     const query = buildSearchQuery(text);
-    if (!query && !urls.length) return '';
+    if (!query) return '';
 
     const now = this.now();
-    // Search API 暂不可用时，仍允许读取用户明确给出的 URL。
-    if (this.searchUnsupportedUntil > now && !urls.length) return '';
+    if (this.searchUnsupportedUntil > now) return '';
     const groupId = String(session?.guildId || '');
 
     // 先查缓存：命中缓存不消耗搜索配额
     const cacheMinutes = Math.max(0, Number(this.config.aiWebSearchCacheMinutes ?? 10));
-    const cacheKey = `${urls[0] || String(this.config.aiBaseUrl || '')}|${query}`;
+    const cacheKey = `${String(this.config.aiBaseUrl || '')}|${query}`;
     if (cacheMinutes > 0) {
       const hit = this.searchCache.get(cacheKey);
       if (hit && now - hit.at < cacheMinutes * 60_000) return hit.section;
@@ -1815,20 +1811,14 @@ export class AiEngine {
     }
 
     const startedAt = this.now();
-    const outcome = urls.length
-      ? await fetchWebPage({
-        url: urls[0],
-        timeoutMs: Number(this.config.aiWebSearchTimeoutMs ?? 6000),
-        maxChars: Number(this.config.aiWebPageMaxChars ?? 6000),
-      }, this.fetchImpl)
-      : await fetchWebSearch({
-        query,
-        apiKey: String(this.config.aiApiKey || ''),
-        baseUrl: String(this.config.aiBaseUrl || 'https://api.deepseek.com'),
-        maxResults: Number(this.config.aiWebSearchMaxResults ?? 5),
-        timeoutMs: Number(this.config.aiWebSearchTimeoutMs ?? 4000),
-        maxChars: 1800,
-      }, this.fetchImpl);
+    const outcome = await fetchWebSearch({
+      query,
+      apiKey: String(this.config.aiApiKey || ''),
+      baseUrl: String(this.config.aiBaseUrl || 'https://api.deepseek.com'),
+      maxResults: Number(this.config.aiWebSearchMaxResults ?? 5),
+      timeoutMs: Number(this.config.aiWebSearchTimeoutMs ?? 4000),
+      maxChars: 1800,
+    }, this.fetchImpl);
 
     if (!outcome.ok) {
       // 400/401/403/404 通常意味着这个 API 不支持 Search；10 分钟内不再重试

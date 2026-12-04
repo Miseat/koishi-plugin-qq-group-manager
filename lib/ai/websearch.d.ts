@@ -27,13 +27,6 @@ export interface WebSearchOutcome {
     results?: WebSearchResult[];
     reason?: string;
 }
-export interface WebPageInput {
-    url: string;
-    timeoutMs: number;
-    maxChars?: number;
-}
-export declare function extractUrls(raw: string): string[];
-export declare function fetchWebPage(input: WebPageInput, fetchImpl?: typeof fetch): Promise<WebSearchOutcome>;
 /** 判断当前消息是否值得联网；auto 只覆盖明确的问题/时效性内容，避免每句都搜。 */
 export declare function shouldWebSearch(raw: string, mode?: WebSearchMode): boolean;
 export declare function buildSearchQuery(raw: string): string;
