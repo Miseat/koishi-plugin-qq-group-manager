@@ -34,10 +34,17 @@ export interface PromptInput {
     topicLine?: string;
 }
 export declare const PASS_TOKEN = "<pass/>";
-export declare function renderRecordLine(record: ChatRecord, selfName: string): string;
+export interface RenderRecordOptions {
+    /** 本轮提示词里的消息索引（从 1 开始） */
+    index?: number;
+    /** 是否附带消息 id；自己的发言和系统注记不附带 */
+    includeId?: boolean;
+}
+export declare function renderRecordLine(record: ChatRecord, selfName: string, options?: RenderRecordOptions): string;
 export declare function buildSystemPrompt(input: PromptInput): string;
 export declare function buildUserPrompt(input: PromptInput): string;
 export declare function buildReplyPrompt(input: PromptInput): {
     system: string;
     user: string;
+    indexMap: Map<number, ChatRecord>;
 };

@@ -372,8 +372,8 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
     fetchQuotedImages(session: any, quote: any): Promise<any[]>;
     /** 供 AI 引擎把图片引用转成 data URL */
     resolveImage(ref: any, session: any): Promise<any>;
-    /** AI 回复发送：按 aiQuoteReplyMode 决定是否引用触发消息，失败则退化为纯文本 */
-    sendReply(session: any, text: any): Promise<void>;
+    /** AI 回复发送：显式指定 quoteId 时一定引用该消息；否则按 aiQuoteReplyMode 决定是否引用触发消息 */
+    sendReply(session: any, text: any, options?: {}): Promise<void>;
     /** 系统提示（例如「冷却中」），不引用原消息、不写入 AI 上下文 */
     sendNotice(session: any, text: any): Promise<void>;
     extractTextForFilter(session: any): any;

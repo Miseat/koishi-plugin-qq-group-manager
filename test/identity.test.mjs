@@ -96,7 +96,7 @@ test('引用消息也带被引用者的 QQ 号', () => {
 
 test('系统提示明确要求不把 QQ 号写进回复', () => {
   const { system } = buildReplyPrompt(input());
-  assert.match(system, /不要把 QQ 号写进你的回复/, '必须禁止输出 QQ 号');
+  assert.match(system, /不要把 QQ 号(或索引)?写进你的回复/, '必须禁止输出 QQ 号');
   assert.match(system, /唯一身份标识/, '必须说明 #号 的作用');
 });
 
@@ -109,7 +109,7 @@ test('系统提示要求区分自己和别人', () => {
 test('上下文抬头说明格式含义', () => {
   const { user } = buildReplyPrompt(input());
   assert.match(user, /昵称\(角色#QQ号\)/);
-  assert.match(user, /昵称重复时靠 #号区分/);
+  assert.match(user, /昵称可能重复，身份以 #QQ号 为准/);
 });
 
 test('缺少 userId 时不产生空 #号', () => {

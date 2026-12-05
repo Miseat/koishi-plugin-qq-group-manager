@@ -84,3 +84,12 @@ test('random 模式在概率 0 时不引用，概率 1 时引用', async () => {
     assert.equal(/quote/.test(sent[0]), expectQuote, `p=${probability}`);
   }
 });
+
+test('显式指定 quoteId 时，即使 never 模式也引用目标消息', async () => {
+  const service = new QQGroupManagerService(new Context(), config({ aiQuoteReplyMode: 'never' }));
+  const sent = [];
+  await service.sendReply(makeSession(sent), '好的', { quoteId: 'target-mid' });
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /quote/);
+  assert.match(sent[0], /target-mid/);
+});
