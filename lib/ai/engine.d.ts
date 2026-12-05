@@ -218,6 +218,11 @@ export declare class AiEngine {
     chat(request: any): Promise<any>;
     /** 群内长时间没人说话时，生成一条主动话题：带时间/季节、最近上下文、相关记忆和联网结果。 */
     idleTopic(groupId: string): Promise<string>;
+    /**
+     * 明确给了链接，或明确要求“仔细查/进去看”时，读取网页正文。
+     * 没命中这两类意图就返回空串，交给普通搜索，避免每条消息都抓页面。
+     */
+    private deepRead;
     /** 需要时调用 DeepSeek Search API；失败/不支持/没结果都返回空串，继续普通回复。 */
     private webSearch;
     /** 模型自己都说不知道/搜不了时，补一次搜索再重写；只在不认识的问题上多一次调用。 */

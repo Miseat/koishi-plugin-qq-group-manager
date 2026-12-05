@@ -2,6 +2,40 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 1.7.4
+
+### 修复
+
+- 用户明确给出链接时，bot 只看到链接字符串、读不到页面内容：
+  - 新增网页精读：GitHub issue/PR/仓库走 GitHub API（实测 Fetch 抓 GitHub HTML 只剩导航，正文和评论会丢失）；
+  - npm 包走 registry API，读取版本、描述、license、维护者和 README；
+  - 其它网页走 DeepSeek Fetch API，服务端抓取并转 Markdown；
+  - 支持当前消息、引用消息、合并转发里的链接；聊天里顺手提到的不抓，避免每条消息都请求页面。
+- 用户明确要求“仔细查/进去看”时，原来只返回搜索摘要：
+  - 改为 Search API `need_content: true`，直接读取网页正文并按段落截断注入；
+  - 普通问题仍走原来的摘要搜索，不增加延迟。
+- 读取失败（反爬、登录墙、404）会在提示词里明确标注“未读取到正文”，要求模型直说打不开，不允许编造。
+
+### 新增配置
+
+- `aiPageReadEnabled`：网页精读总开关，默认开启；
+- `aiPageReadMaxPages`：一次最多读取页面数，默认 2；
+- `aiPageReadMaxChars`：注入正文总字数上限，默认 6000；
+- `aiPageReadTimeoutMs`：单页读取超时，默认 8000ms；
+- `aiGitHubToken`：可选，用于提高 GitHub API 调用限额。
+
+### 兼容性
+
+- 不改变现有搜索触发条件与回复链路；
+- 明确链接/明确深查以外，行为与 1.7.3 一致；
+- 新增配置均有默认值，不需要迁移。
+
+### 测试
+
+- 新增 `test/pageread.test.mjs`：链接抽取、意图判断、GitHub/npm/Fetch 读取、失败降级、正文截断；
+- 补充 `test/websearch.test.mjs`：`need_content` 与正文注入；
+- 全量 265 项测试通过。
+
 ## 1.7.3
 
 ### 新增
