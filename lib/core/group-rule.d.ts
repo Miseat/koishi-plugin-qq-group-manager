@@ -13,3 +13,8 @@
 export declare function normalizeGroupRule(rule: any): any;
 /** 按群号查找并拍平规则；找不到返回 null。 */
 export declare function findGroupRule(rules: any, guildId: string, normalizeId?: (value: any) => string): any;
+/**
+ * 查找 AI 分群规则：
+ * 优先 aiGroupRules；找不到时回退到旧版 groupRules 里的 AI 字段。
+ */
+export declare function findAiGroupRule(aiRules: any, legacyRules: any, guildId: string, normalizeId?: (value: any) => string): any;

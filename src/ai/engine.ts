@@ -37,7 +37,7 @@ import { selectMemoryBlocks, splitMemoryBlocks, tokenizeForMatch } from './memor
 import { selectContext, type MemoryAnchor } from './pools';
 import { NameResolver, MemberIdentity } from '../core/names';
 import { renderMessage, RenderedImage, RenderedQuote, truncate } from '../core/text';
-import { findGroupRule } from '../core/group-rule';
+import { findAiGroupRule } from '../core/group-rule';
 import { AiHookRegistry, AiHookContext } from './hooks';
 import { parseReplyTarget, resolveReplyTarget } from './reply-target';
 import {
@@ -449,7 +449,11 @@ export class AiEngine {
   }
 
   private ruleFor(session: any): any {
-    return findGroupRule(this.config.groupRules, String(session?.guildId ?? ''));
+    return findAiGroupRule(
+      this.config.aiGroupRules,
+      this.config.groupRules,
+      String(session?.guildId ?? ''),
+    );
   }
 
   /**

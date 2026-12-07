@@ -30,6 +30,16 @@ export function normalizeGroupRule(rule: any): any {
   };
 }
 
+const AI_KEYS = [
+  'enableAiReply',
+  'aiMessageThreshold',
+  'aiRandomReplyProbability',
+  'aiPseudoRandom',
+  'aiPseudoRandomStep',
+  'aiMinReplyIntervalSeconds',
+  'aiCooldownNotice',
+];
+
 /** 按群号查找并拍平规则；找不到返回 null。 */
 export function findGroupRule(rules: any, guildId: string, normalizeId?: (value: any) => string): any {
   const list = Array.isArray(rules) ? rules : [];
@@ -38,4 +48,22 @@ export function findGroupRule(rules: any, guildId: string, normalizeId?: (value:
   const normalize = typeof normalizeId === 'function' ? normalizeId : (value: any) => String(value ?? '').trim();
   const rule = list.find((item) => normalize(item?.guildId) === target);
   return normalizeGroupRule(rule);
+}
+
+/**
+ * 查找 AI 分群规则：
+ * 优先 aiGroupRules；找不到时回退到旧版 groupRules 里的 AI 字段。
+ */
+export function findAiGroupRule(
+  aiRules: any,
+  legacyRules: any,
+  guildId: string,
+  normalizeId?: (value: any) => string,
+): any {
+  const current = findGroupRule(aiRules, guildId, normalizeId);
+  if (current) return current;
+
+  const legacy = findGroupRule(legacyRules, guildId, normalizeId);
+  if (!legacy) return null;
+  return AI_KEYS.some((key) => legacy[key] !== undefined) ? legacy : null;
 }
