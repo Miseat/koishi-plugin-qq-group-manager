@@ -72,7 +72,6 @@ export declare const Config: Schema<Schemastery.ObjectS<{
         aiMinReplyIntervalSeconds: Schema<number, number>;
         aiCooldownNotice: Schema<boolean, boolean>;
     }>[]>;
-}> | Schemastery.ObjectS<{
     enableAutoMute: Schema<boolean, boolean>;
     autoMuteViolationThreshold: Schema<number, number>;
     autoMuteMinutes: Schema<number, number>;
@@ -144,7 +143,6 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     }>[]>;
 }> | Schemastery.ObjectS<{
     enableAiReply: Schema<boolean, boolean>;
-    aiReplyRequireGroupRule: Schema<boolean, boolean>;
     aiProvider: Schema<"openai-compatible" | "gemini", "openai-compatible" | "gemini">;
     aiApiKey: Schema<string, string>;
     aiBaseUrl: Schema<string, string>;
@@ -175,25 +173,6 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     aiPseudoRandom: Schema<boolean, boolean>;
     aiPseudoRandomStep: Schema<number, number>;
     aiMinReplyIntervalSeconds: Schema<number, number>;
-    aiGroupRules: Schema<Schemastery.ObjectS<{
-        guildId: Schema<string, string>;
-        enableAiReply: Schema<boolean, boolean>;
-        aiMessageThreshold: Schema<number, number>;
-        aiRandomReplyProbability: Schema<number, number>;
-        aiPseudoRandom: Schema<boolean, boolean>;
-        aiPseudoRandomStep: Schema<number, number>;
-        aiMinReplyIntervalSeconds: Schema<number, number>;
-        aiCooldownNotice: Schema<boolean, boolean>;
-    }>[], Schemastery.ObjectT<{
-        guildId: Schema<string, string>;
-        enableAiReply: Schema<boolean, boolean>;
-        aiMessageThreshold: Schema<number, number>;
-        aiRandomReplyProbability: Schema<number, number>;
-        aiPseudoRandom: Schema<boolean, boolean>;
-        aiPseudoRandomStep: Schema<number, number>;
-        aiMinReplyIntervalSeconds: Schema<number, number>;
-        aiCooldownNotice: Schema<boolean, boolean>;
-    }>[]>;
     aiContextWindow: Schema<number, number>;
     persistAiState: Schema<boolean, boolean>;
     aiContextMaxChars: Schema<number, number>;
@@ -281,7 +260,6 @@ export declare const Config: Schema<Schemastery.ObjectS<{
         aiMinReplyIntervalSeconds: Schema<number, number>;
         aiCooldownNotice: Schema<boolean, boolean>;
     }>[];
-} & {
     enableAutoMute: boolean;
     autoMuteViolationThreshold: number;
     autoMuteMinutes: number;
@@ -344,7 +322,6 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     }>[];
 } & {
     enableAiReply: boolean;
-    aiReplyRequireGroupRule: boolean;
     aiProvider: "openai-compatible" | "gemini";
     aiApiKey: string;
     aiBaseUrl: string;
@@ -371,16 +348,6 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     aiPseudoRandom: boolean;
     aiPseudoRandomStep: number;
     aiMinReplyIntervalSeconds: number;
-    aiGroupRules: Schemastery.ObjectT<{
-        guildId: Schema<string, string>;
-        enableAiReply: Schema<boolean, boolean>;
-        aiMessageThreshold: Schema<number, number>;
-        aiRandomReplyProbability: Schema<number, number>;
-        aiPseudoRandom: Schema<boolean, boolean>;
-        aiPseudoRandomStep: Schema<number, number>;
-        aiMinReplyIntervalSeconds: Schema<number, number>;
-        aiCooldownNotice: Schema<boolean, boolean>;
-    }>[];
     aiContextWindow: number;
     persistAiState: boolean;
     aiContextMaxChars: number;

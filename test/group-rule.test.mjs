@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { normalizeGroupRule, findGroupRule, findAiGroupRule } = require('../lib/core/group-rule.js');
+const { normalizeGroupRule, findGroupRule } = require('../lib/core/group-rule.js');
 
 test('旧版扁平规则直接可用', () => {
   const rule = normalizeGroupRule({ guildId: '1', enableAiReply: true, bannedWords: ['广告'] });
@@ -45,14 +45,10 @@ test('按群号查找并支持自定义归一化', () => {
   assert.equal(findGroupRule(rules, '999', (value) => String(value)), null);
 });
 
-test('AI 分群优先 aiGroupRules，旧 groupRules 仍兼容', () => {
-  const aiRules = [{ guildId: '1', aiMessageThreshold: 3 }];
-  const legacy = [{ guildId: '1', aiMessageThreshold: 9, bannedWords: ['旧词'] }];
-
-  assert.equal(findAiGroupRule(aiRules, legacy, '1').aiMessageThreshold, 3);
-  assert.equal(findAiGroupRule(aiRules, legacy, '1').bannedWords, undefined);
-  assert.equal(findAiGroupRule([], legacy, '1').aiMessageThreshold, 9);
-
-  const onlyModeration = [{ guildId: '2', bannedWords: ['广告'] }];
-  assert.equal(findAiGroupRule([], onlyModeration, '2'), null, '只有管控字段不算 AI 分群');
+test('同一群规则同时包含 AI 与管控字段', () => {
+  const rules = [{ guildId: '1', enableAiReply: true, aiMessageThreshold: 3, bannedWords: ['广告'] }];
+  const rule = findGroupRule(rules, '1');
+  assert.equal(rule.enableAiReply, true);
+  assert.equal(rule.aiMessageThreshold, 3);
+  assert.deepEqual(rule.bannedWords, ['广告']);
 });
