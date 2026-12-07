@@ -194,10 +194,16 @@ export declare class AiEngine {
     private findBot;
     private isMention;
     private addressesOthers;
-    private shouldContinueFollowup;
     private startFollowup;
     private bumpFollowup;
+    /**
+     * 点名跟随只做「明显不是同一次对话」的硬过滤：换人、@ 别人、命令、纯表情、明确换话题。
+     * 是否真的在继续刚才的话题交给模型判断（followup 时允许 <pass/>），
+     * 不再用词交集比例猜语义。
+     */
     private getFollowup;
+    /** 被动回复（@ / 点名跟随）不清零主动接话计数，否则群里越 @ 越不主动。 */
+    private resetActiveCounter;
     private loadMemoryContext;
     /**
      * 被 @ 但处于模型调用冷却时，在群里提示还剩多久。

@@ -37,6 +37,7 @@ import { selectMemoryBlocks, splitMemoryBlocks, tokenizeForMatch } from './memor
 import { selectContext, type MemoryAnchor } from './pools';
 import { NameResolver, MemberIdentity } from '../core/names';
 import { renderMessage, RenderedImage, RenderedQuote, truncate } from '../core/text';
+import { findGroupRule } from '../core/group-rule';
 import { AiHookRegistry, AiHookContext } from './hooks';
 import { parseReplyTarget, resolveReplyTarget } from './reply-target';
 import {
@@ -448,9 +449,7 @@ export class AiEngine {
   }
 
   private ruleFor(session: any): any {
-    const guildId = String(session?.guildId ?? '');
-    const rules: any[] = Array.isArray(this.config.groupRules) ? this.config.groupRules : [];
-    return rules.find((item) => String(item?.guildId ?? '').trim() === guildId);
+    return findGroupRule(this.config.groupRules, String(session?.guildId ?? ''));
   }
 
   /**
@@ -1200,28 +1199,6 @@ export class AiEngine {
     return record.mentions.length > 0 && !record.mentions.includes(selfId);
   }
 
-  private shouldContinueFollowup(record: ChatRecord, followup: FollowupState): boolean {
-    const text = String(record.text || '').trim();
-    if (!text) return false;
-    if (this.isCommandLike(text)) return false;
-    if (/^[/.!！#＃]/.test(text)) return false;
-    if (text.length <= 2) return false;
-    if (/^[\u{1F300}-\u{1FAFF}\s~～!！.。]+$/u.test(text)) return false;
-    if (/(换个话题|换个问题|另外|题外话|不聊这个|先不说这个|说点别的|再问个新的)/.test(text)) return false;
-
-    const current = tokenizeForMatch(text);
-    const overlap = [...current].filter((token) => followup.anchorTokens.includes(token)).length;
-    const ratio = overlap / Math.max(1, Math.min(current.size || 1, followup.anchorTokens.length || 1));
-    if (text.length >= 8 && overlap === 0 && !/[?？]/.test(text)) return false;
-    if (text.length >= 8 && ratio <= 0.12 && /[?？]/.test(text)) return false;
-
-    if (/[?？]/.test(text)) return true;
-    if (/(继续|然后|那|所以|为什么|怎么|如何|帮我|还能|可以吗|行吗|对不对|是不是|展开|多说|细说|具体|举个例子|还有呢|后来呢|说说|讲讲)/.test(text)) return true;
-    // 没有话题交集、也不是明确的追问 → 不追着说，避免用户换话题后机器人自说自话
-    if (overlap > 0 && ratio >= 0.18) return true;
-    return false;
-  }
-
   private startFollowup(state: GroupState, record: ChatRecord): void {
     if (this.config.aiEnableFollowupAfterMention === false) return;
     const seconds = Math.max(1, Number(this.config.aiFollowupWindowSeconds ?? 120));
@@ -1229,7 +1206,6 @@ export class AiEngine {
       userId: record.userId,
       expiresAt: this.now() + seconds * 1000,
       turns: 0,
-      anchorTokens: [...tokenizeForMatch(record.text)],
       lastText: record.text,
     };
   }
@@ -1245,6 +1221,11 @@ export class AiEngine {
     if (followup.turns >= maxTurns) state.followup = null;
   }
 
+  /**
+   * 点名跟随只做「明显不是同一次对话」的硬过滤：换人、@ 别人、命令、纯表情、明确换话题。
+   * 是否真的在继续刚才的话题交给模型判断（followup 时允许 <pass/>），
+   * 不再用词交集比例猜语义。
+   */
   private getFollowup(state: GroupState, record: ChatRecord, session: any): FollowupState | null {
     const followup = state.followup;
     if (!followup) return null;
@@ -1257,7 +1238,20 @@ export class AiEngine {
       state.followup = null;
       return null;
     }
+    const text = String(record.text || '').trim();
+    if (!text || text.length <= 2) return null;
+    if (this.isCommandLike(text) || /^[/.!！#＃]/.test(text)) return null;
+    if (/^[\u{1F300}-\u{1FAFF}\s~～!！.。]+$/u.test(text)) return null;
+    if (/(换个话题|换个问题|另外|题外话|不聊这个|先不说这个|说点别的|再问个新的)/.test(text)) {
+      state.followup = null;
+      return null;
+    }
     return followup;
+  }
+
+  /** 被动回复（@ / 点名跟随）不清零主动接话计数，否则群里越 @ 越不主动。 */
+  private resetActiveCounter(state: GroupState, mention: boolean, followup: boolean): void {
+    if (!mention && !followup) state.counter = 0;
   }
 
   // ---------------------------------------------------------------- 记忆
@@ -1359,9 +1353,8 @@ export class AiEngine {
 
     const mention = this.isMention(session, record);
     const followupState = mention ? null : this.getFollowup(state, record, session);
-    const followup = !!followupState && this.shouldContinueFollowup(record, followupState);
-    // 用户换了话题/说的和上一轮无关时，丢掉待续话题，避免机器人追着自己上一句说
-    if (followupState && !followup) state.followup = null;
+    // 语义判断交给模型：窗口内同用户的普通消息直接进入生成，由模型决定接不接
+    const followup = !!followupState;
 
     const threshold = Math.max(1, Number(this.setting(session, 'aiMessageThreshold') ?? 15));
     const decision = decideTrigger({
@@ -1406,7 +1399,7 @@ export class AiEngine {
     const startedAt = this.now();
 
     try {
-      const allowPass = !mention && !followup;
+      const allowPass = !mention;
       const memory = await this.loadMemoryContext(record, state, session);
       const contextRecords = this.clampContext(state.records);
       // 记忆库开启时，把上下文按长期记忆锚点分池，只挑相关的旧消息 + 最近几条。
@@ -1492,7 +1485,8 @@ export class AiEngine {
 
       const raw = String(result.text || '').trim();
       if (!raw || PASS_RE.test(raw)) {
-        state.counter = 0;
+        if (followup) state.followup = null;
+        this.resetActiveCounter(state, mention, followup);
         this.log('ai-pass', {
           by: 'model',
           trigger: decision.reason,
@@ -1504,7 +1498,8 @@ export class AiEngine {
       // 模型可以用 <reply to="#索引"> 指定回复哪一条；不指定就默认当前消息
       const parsed = parseReplyTarget(raw);
       if (!parsed.text || PASS_RE.test(parsed.text)) {
-        state.counter = 0;
+        if (followup) state.followup = null;
+        this.resetActiveCounter(state, mention, followup);
         this.log('ai-pass', {
           by: 'model',
           trigger: decision.reason,
@@ -1562,14 +1557,14 @@ export class AiEngine {
       }
 
       const cleaned = cleanReply(finalRaw, this.selfName);      if (!cleaned) {
-        state.counter = 0;
+        this.resetActiveCounter(state, mention, followup);
         return;
       }
 
       const renderStartedAt = this.now();
       const filtered = await this.hooks.applyFilters(cleaned, hookCtx);
       if (filtered == null) {
-        state.counter = 0;
+        this.resetActiveCounter(state, mention, followup);
         this.log('ai-pass', {
           by: 'filter',
           trigger: decision.reason,
@@ -1580,7 +1575,7 @@ export class AiEngine {
 
       const finalText = clipReply(filtered, this.maxReplyChars);
       if (!finalText) {
-        state.counter = 0;
+        this.resetActiveCounter(state, mention, followup);
         return;
       }
 
@@ -1640,7 +1635,7 @@ export class AiEngine {
           at: sentAt,
         });
       }
-      state.counter = 0;
+      this.resetActiveCounter(state, mention, followup);
 
       if (mention) this.startFollowup(state, record);
       else if (followup && state.followup) this.bumpFollowup(state, record);

@@ -217,7 +217,7 @@ function buildUserPromptParts(input: PromptInput): UserPromptParts {
   lines.push(`【当前消息】（索引 #${currentIndex}；默认回复这一条，也可以按索引回复历史里的某一条）`);
   lines.push(lineOf(current));
   if (input.mention) lines.push('（这条消息 @ 了你或叫了你的名字）');
-  if (input.followup) lines.push('（这是刚才点名话题的继续追问）');
+  if (input.followup) lines.push(`（这是点名后的后续消息；只有确实在继续刚才的话题才接，否则只输出 ${PASS_TOKEN}）`);
 
   if (input.memories.length) {
     lines.push('');

@@ -23,6 +23,61 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     sendViolationNotice: Schema<boolean, boolean>;
     groupRules: Schema<Schemastery.ObjectS<{
         guildId: Schema<string, string>;
+        ai: Schema<Schemastery.ObjectS<{
+            enableAiReply: Schema<boolean, boolean>;
+            aiMessageThreshold: Schema<number, number>;
+            aiRandomReplyProbability: Schema<number, number>;
+            aiPseudoRandom: Schema<boolean, boolean>;
+            aiPseudoRandomStep: Schema<number, number>;
+            aiMinReplyIntervalSeconds: Schema<number, number>;
+            aiCooldownNotice: Schema<boolean, boolean>;
+        }>, Schemastery.ObjectT<{
+            enableAiReply: Schema<boolean, boolean>;
+            aiMessageThreshold: Schema<number, number>;
+            aiRandomReplyProbability: Schema<number, number>;
+            aiPseudoRandom: Schema<boolean, boolean>;
+            aiPseudoRandomStep: Schema<number, number>;
+            aiMinReplyIntervalSeconds: Schema<number, number>;
+            aiCooldownNotice: Schema<boolean, boolean>;
+        }>>;
+        words: Schema<Schemastery.ObjectS<{
+            bannedWords: Schema<string[], string[]>;
+            strongKeywords: Schema<string[], string[]>;
+            whitelistKeywords: Schema<string[], string[]>;
+            whitelistOnlyOwners: Schema<boolean, boolean>;
+        }>, Schemastery.ObjectT<{
+            bannedWords: Schema<string[], string[]>;
+            strongKeywords: Schema<string[], string[]>;
+            whitelistKeywords: Schema<string[], string[]>;
+            whitelistOnlyOwners: Schema<boolean, boolean>;
+        }>>;
+        moderation: Schema<Schemastery.ObjectS<{
+            blockCardMessage: Schema<boolean, boolean>;
+            blockForwardMessage: Schema<boolean, boolean>;
+            autoDeleteViolation: Schema<boolean, boolean>;
+            sendViolationNotice: Schema<boolean, boolean>;
+            autoMuteEnabled: Schema<boolean, boolean>;
+            autoMuteThreshold: Schema<number, number>;
+            autoMuteMinutes: Schema<number, number>;
+            autoKickEnabled: Schema<boolean, boolean>;
+            autoKickThreshold: Schema<number, number>;
+            autoViolationWindowMinutes: Schema<number, number>;
+            enableJoinRequestReview: Schema<boolean, boolean>;
+            blacklistEnabled: Schema<boolean, boolean>;
+        }>, Schemastery.ObjectT<{
+            blockCardMessage: Schema<boolean, boolean>;
+            blockForwardMessage: Schema<boolean, boolean>;
+            autoDeleteViolation: Schema<boolean, boolean>;
+            sendViolationNotice: Schema<boolean, boolean>;
+            autoMuteEnabled: Schema<boolean, boolean>;
+            autoMuteThreshold: Schema<number, number>;
+            autoMuteMinutes: Schema<number, number>;
+            autoKickEnabled: Schema<boolean, boolean>;
+            autoKickThreshold: Schema<number, number>;
+            autoViolationWindowMinutes: Schema<number, number>;
+            enableJoinRequestReview: Schema<boolean, boolean>;
+            blacklistEnabled: Schema<boolean, boolean>;
+        }>>;
         enableAiReply: Schema<boolean, boolean>;
         aiMessageThreshold: Schema<number, number>;
         aiRandomReplyProbability: Schema<number, number>;
@@ -48,6 +103,61 @@ export declare const Config: Schema<Schemastery.ObjectS<{
         blacklistEnabled: Schema<boolean, boolean>;
     }>[], Schemastery.ObjectT<{
         guildId: Schema<string, string>;
+        ai: Schema<Schemastery.ObjectS<{
+            enableAiReply: Schema<boolean, boolean>;
+            aiMessageThreshold: Schema<number, number>;
+            aiRandomReplyProbability: Schema<number, number>;
+            aiPseudoRandom: Schema<boolean, boolean>;
+            aiPseudoRandomStep: Schema<number, number>;
+            aiMinReplyIntervalSeconds: Schema<number, number>;
+            aiCooldownNotice: Schema<boolean, boolean>;
+        }>, Schemastery.ObjectT<{
+            enableAiReply: Schema<boolean, boolean>;
+            aiMessageThreshold: Schema<number, number>;
+            aiRandomReplyProbability: Schema<number, number>;
+            aiPseudoRandom: Schema<boolean, boolean>;
+            aiPseudoRandomStep: Schema<number, number>;
+            aiMinReplyIntervalSeconds: Schema<number, number>;
+            aiCooldownNotice: Schema<boolean, boolean>;
+        }>>;
+        words: Schema<Schemastery.ObjectS<{
+            bannedWords: Schema<string[], string[]>;
+            strongKeywords: Schema<string[], string[]>;
+            whitelistKeywords: Schema<string[], string[]>;
+            whitelistOnlyOwners: Schema<boolean, boolean>;
+        }>, Schemastery.ObjectT<{
+            bannedWords: Schema<string[], string[]>;
+            strongKeywords: Schema<string[], string[]>;
+            whitelistKeywords: Schema<string[], string[]>;
+            whitelistOnlyOwners: Schema<boolean, boolean>;
+        }>>;
+        moderation: Schema<Schemastery.ObjectS<{
+            blockCardMessage: Schema<boolean, boolean>;
+            blockForwardMessage: Schema<boolean, boolean>;
+            autoDeleteViolation: Schema<boolean, boolean>;
+            sendViolationNotice: Schema<boolean, boolean>;
+            autoMuteEnabled: Schema<boolean, boolean>;
+            autoMuteThreshold: Schema<number, number>;
+            autoMuteMinutes: Schema<number, number>;
+            autoKickEnabled: Schema<boolean, boolean>;
+            autoKickThreshold: Schema<number, number>;
+            autoViolationWindowMinutes: Schema<number, number>;
+            enableJoinRequestReview: Schema<boolean, boolean>;
+            blacklistEnabled: Schema<boolean, boolean>;
+        }>, Schemastery.ObjectT<{
+            blockCardMessage: Schema<boolean, boolean>;
+            blockForwardMessage: Schema<boolean, boolean>;
+            autoDeleteViolation: Schema<boolean, boolean>;
+            sendViolationNotice: Schema<boolean, boolean>;
+            autoMuteEnabled: Schema<boolean, boolean>;
+            autoMuteThreshold: Schema<number, number>;
+            autoMuteMinutes: Schema<number, number>;
+            autoKickEnabled: Schema<boolean, boolean>;
+            autoKickThreshold: Schema<number, number>;
+            autoViolationWindowMinutes: Schema<number, number>;
+            enableJoinRequestReview: Schema<boolean, boolean>;
+            blacklistEnabled: Schema<boolean, boolean>;
+        }>>;
         enableAiReply: Schema<boolean, boolean>;
         aiMessageThreshold: Schema<number, number>;
         aiRandomReplyProbability: Schema<number, number>;
@@ -238,6 +348,61 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     sendViolationNotice: boolean;
     groupRules: Schemastery.ObjectT<{
         guildId: Schema<string, string>;
+        ai: Schema<Schemastery.ObjectS<{
+            enableAiReply: Schema<boolean, boolean>;
+            aiMessageThreshold: Schema<number, number>;
+            aiRandomReplyProbability: Schema<number, number>;
+            aiPseudoRandom: Schema<boolean, boolean>;
+            aiPseudoRandomStep: Schema<number, number>;
+            aiMinReplyIntervalSeconds: Schema<number, number>;
+            aiCooldownNotice: Schema<boolean, boolean>;
+        }>, Schemastery.ObjectT<{
+            enableAiReply: Schema<boolean, boolean>;
+            aiMessageThreshold: Schema<number, number>;
+            aiRandomReplyProbability: Schema<number, number>;
+            aiPseudoRandom: Schema<boolean, boolean>;
+            aiPseudoRandomStep: Schema<number, number>;
+            aiMinReplyIntervalSeconds: Schema<number, number>;
+            aiCooldownNotice: Schema<boolean, boolean>;
+        }>>;
+        words: Schema<Schemastery.ObjectS<{
+            bannedWords: Schema<string[], string[]>;
+            strongKeywords: Schema<string[], string[]>;
+            whitelistKeywords: Schema<string[], string[]>;
+            whitelistOnlyOwners: Schema<boolean, boolean>;
+        }>, Schemastery.ObjectT<{
+            bannedWords: Schema<string[], string[]>;
+            strongKeywords: Schema<string[], string[]>;
+            whitelistKeywords: Schema<string[], string[]>;
+            whitelistOnlyOwners: Schema<boolean, boolean>;
+        }>>;
+        moderation: Schema<Schemastery.ObjectS<{
+            blockCardMessage: Schema<boolean, boolean>;
+            blockForwardMessage: Schema<boolean, boolean>;
+            autoDeleteViolation: Schema<boolean, boolean>;
+            sendViolationNotice: Schema<boolean, boolean>;
+            autoMuteEnabled: Schema<boolean, boolean>;
+            autoMuteThreshold: Schema<number, number>;
+            autoMuteMinutes: Schema<number, number>;
+            autoKickEnabled: Schema<boolean, boolean>;
+            autoKickThreshold: Schema<number, number>;
+            autoViolationWindowMinutes: Schema<number, number>;
+            enableJoinRequestReview: Schema<boolean, boolean>;
+            blacklistEnabled: Schema<boolean, boolean>;
+        }>, Schemastery.ObjectT<{
+            blockCardMessage: Schema<boolean, boolean>;
+            blockForwardMessage: Schema<boolean, boolean>;
+            autoDeleteViolation: Schema<boolean, boolean>;
+            sendViolationNotice: Schema<boolean, boolean>;
+            autoMuteEnabled: Schema<boolean, boolean>;
+            autoMuteThreshold: Schema<number, number>;
+            autoMuteMinutes: Schema<number, number>;
+            autoKickEnabled: Schema<boolean, boolean>;
+            autoKickThreshold: Schema<number, number>;
+            autoViolationWindowMinutes: Schema<number, number>;
+            enableJoinRequestReview: Schema<boolean, boolean>;
+            blacklistEnabled: Schema<boolean, boolean>;
+        }>>;
         enableAiReply: Schema<boolean, boolean>;
         aiMessageThreshold: Schema<number, number>;
         aiRandomReplyProbability: Schema<number, number>;

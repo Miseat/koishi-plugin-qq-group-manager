@@ -253,27 +253,46 @@ test('外部钩子：过滤器返回 null 时不发消息且计数清零', async
   assert.equal(engine.state.get(`onebot:${GROUP}`).counter, 0);
 });
 
-test('用户换话题后不再追着上一轮说', async () => {
+test('被 @ 回复后不清零主动接话计数', async () => {
+  const config = makeConfig({ aiMessageThreshold: 99, aiMinReplyIntervalSeconds: 0 });
+  const provider = makeProvider('收到');
+  const host = makeHost(config);
+  const engine = new AiEngine(host, { provider });
+
+  await engine.handle(textSession('第一句'));
+  await engine.handle(textSession('第二句'));
+  const state = engine.state.get(`onebot:${GROUP}`);
+  assert.equal(state.counter, 2);
+
+  await engine.handle(mentionSession('看看这个'));
+  assert.equal(host.sent.length, 1);
+  assert.equal(state.counter, 3, '被 @ 回复不应清零主动接话计数');
+});
+
+test('点名跟随交给模型判断，模型 pass 后结束跟随', async () => {
   const config = makeConfig({
     aiEnableFollowupAfterMention: true,
     aiMessageThreshold: 99,
     aiMinReplyIntervalSeconds: 0,
   });
-  const provider = makeProvider('先锐评一句');
+  let call = 0;
+  const provider = makeProvider(() => (++call === 1 ? '先锐评一句' : '<pass/>'));
   const host = makeHost(config);
   const engine = new AiEngine(host, { provider });
 
   await engine.handle(mentionSession('锐评ml'));
   assert.equal(provider.calls.length, 1);
+  assert.equal(host.sent.length, 1);
   const state = engine.state.get(`onebot:${GROUP}`);
   assert.ok(state.followup, '点名后应记录待续话题');
 
   await engine.handle(textSession('操不会说话了'));
-  assert.equal(provider.calls.length, 1, '无关短句不应触发续聊');
-  assert.equal(state.followup, null, '换话题后应清掉待续状态');
+  assert.equal(provider.calls.length, 2, '后续消息应进入模型，由模型判断是否接话');
+  assert.equal(host.sent.length, 1, '模型 pass 时不应发送');
+  assert.equal(state.followup, null, '模型判断不是继续后应结束跟随');
 });
 
-test('相关追问仍可续聊', async () => {
+test('点名后的后续消息会进入模型判断', async () => {
   const config = makeConfig({
     aiEnableFollowupAfterMention: true,
     aiMessageThreshold: 99,
@@ -285,10 +304,10 @@ test('相关追问仍可续聊', async () => {
 
   await engine.handle(mentionSession('锐评ml'));
   await engine.handle(textSession('那 ml 仙人呢'));
-  assert.equal(provider.calls.length, 2, '有话题交集时应允许续聊');
+  assert.equal(provider.calls.length, 2, '后续消息应进入模型判断');
 });
 
-test('明确的追问词仍可续聊', async () => {
+test('明确的追问词同样进入模型判断', async () => {
   const config = makeConfig({
     aiEnableFollowupAfterMention: true,
     aiMessageThreshold: 99,

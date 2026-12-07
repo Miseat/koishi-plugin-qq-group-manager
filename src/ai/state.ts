@@ -33,7 +33,6 @@ export interface FollowupState {
   userId: string;
   expiresAt: number;
   turns: number;
-  anchorTokens: string[];
   lastText: string;
 }
 
