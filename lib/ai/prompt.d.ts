@@ -27,6 +27,8 @@ export interface PromptInput {
     webSearch?: string;
     /** 是否启用联网搜索（用于提示模型正确理解搜索结果） */
     webSearchEnabled?: boolean;
+    /** 当前发言人具备管理员/群主/主人权限时，启用对话群管工具 */
+    adminToolsEnabled?: boolean;
     /** 消息标签：开启记忆库后由上下文分区生成 */
     tags?: Map<string, MessageTag>;
     /** 当前这条的语气/话题提示（内部使用，不要照抄） */

@@ -582,6 +582,74 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
      */
     handleBanCommand(session: any): Promise<boolean>;
     handleGroupModeration(session: any): Promise<void>;
+    /**
+     * 为群主 / 管理员 / 插件主人的群聊对话提供受控群管工具。
+     * 普通成员对话绝不挂载，防止提示词注入越权。
+     */
+    buildChatAdminTools(session: any): Promise<({
+        name: string;
+        description: string;
+        parameters: {
+            type: string;
+            properties: {
+                target_qq: {
+                    type: string;
+                    description: string;
+                };
+                minutes: {
+                    type: string;
+                    description: string;
+                };
+                reason: {
+                    type: string;
+                    description: string;
+                };
+                message_id?: undefined;
+            };
+            required: string[];
+        };
+        execute: (args: any) => Promise<string>;
+    } | {
+        name: string;
+        description: string;
+        parameters: {
+            type: string;
+            properties: {
+                target_qq: {
+                    type: string;
+                    description: string;
+                };
+                reason: {
+                    type: string;
+                    description: string;
+                };
+                minutes?: undefined;
+                message_id?: undefined;
+            };
+            required: string[];
+        };
+        execute: (args: any) => Promise<string>;
+    } | {
+        name: string;
+        description: string;
+        parameters: {
+            type: string;
+            properties: {
+                message_id: {
+                    type: string;
+                    description: string;
+                };
+                reason: {
+                    type: string;
+                    description: string;
+                };
+                target_qq?: undefined;
+                minutes?: undefined;
+            };
+            required: string[];
+        };
+        execute: (args: any) => Promise<string>;
+    })[]>;
     /** 清理过期踢人审批单并上报监控 */
     flushExpiredKickApprovals(): void;
     /** 处理管理员/群主/插件主人的踢人审批（支持 `[approve]/[reject] #K101` 或引用审批消息回复“同意/拒绝”）。 */

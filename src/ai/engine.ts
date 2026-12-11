@@ -1422,6 +1422,9 @@ export class AiEngine {
       const personaOverride = await this.hooks.collectPersonaOverride(hookCtx);
       const searchToolsEnabled = this.config.aiWebSearchEnabled !== false
         && String(this.config.aiWebSearchMode || 'auto') !== 'off';
+      const adminTools: ToolDefinition[] = typeof (this.host as any).buildChatAdminTools === 'function'
+        ? await (this.host as any).buildChatAdminTools(session)
+        : [];
       const promptInput = {
         selfName: this.selfName,
         persona: personaOverride || this.personaPrompt,
@@ -1436,6 +1439,7 @@ export class AiEngine {
         styleSections,
         webSearch: '',
         webSearchEnabled: searchToolsEnabled,
+        adminToolsEnabled: adminTools.length > 0,
         tags: pools?.tags,
         toneHint: pools?.toneHint,
         topicLine: pools?.topicLine,
@@ -1447,8 +1451,11 @@ export class AiEngine {
       }
 
       const images = await this.collectImages(session, record, state);
-      const searchTools = searchToolsEnabled ? this.buildSearchTools(session) : [];
-      const result = searchTools.length
+      const allTools: ToolDefinition[] = [
+        ...(searchToolsEnabled ? this.buildSearchTools(session) : []),
+        ...adminTools,
+      ];
+      const result = allTools.length
         ? await runToolLoop(
           (req) => this.callModel(req, {
             kind: 'reply',
@@ -1460,7 +1467,7 @@ export class AiEngine {
             system: prompt.system,
             user: prompt.user,
             images,
-            tools: searchTools,
+            tools: allTools,
             toolChoice: 'auto',
             temperature: Number(this.config.aiTemperature ?? 0.8),
             maxTokens: Number(this.config.aiMaxOutputTokens ?? 400),

@@ -3651,6 +3651,186 @@ class QQGroupManagerService extends koishi_1.Service {
             return;
         await this.ai.handle(session);
     }
+    /**
+     * 为群主 / 管理员 / 插件主人的群聊对话提供受控群管工具。
+     * 普通成员对话绝不挂载，防止提示词注入越权。
+     */
+    async buildChatAdminTools(session) {
+        if (!session?.guildId || session.platform !== 'onebot')
+            return [];
+        const authorized = await this.shouldExemptViolationPunish(session);
+        if (!authorized)
+            return [];
+        const policy = this.resolveModerationPolicy(session);
+        const maxMute = Math.max(1, Math.min(43200, Number(policy.aiModerationMaxMuteMinutes ?? 60)));
+        const dryRun = Boolean(policy.dryRun);
+        const groupId = String(session.guildId);
+        return [
+            {
+                name: 'mute_member',
+                description: `禁言群内指定成员（时长 1~${maxMute} 分钟）。仅在群主/管理员明确要求禁言时调用。`,
+                parameters: {
+                    type: 'object',
+                    properties: {
+                        target_qq: { type: 'string', description: '目标成员 QQ 号（从上下文 #QQ号 读取，不要编造）' },
+                        minutes: { type: 'integer', description: `禁言分钟数（1~${maxMute}）` },
+                        reason: { type: 'string', description: '禁言原因' },
+                    },
+                    required: ['target_qq', 'minutes'],
+                },
+                execute: async (args) => {
+                    const target = String(args?.target_qq || '').replace(/\D/g, '');
+                    const mins = Math.max(1, Math.min(maxMute, Math.round(Number(args?.minutes || 10))));
+                    const reason = String(args?.reason || '管理员指令禁言').slice(0, 200);
+                    if (!target)
+                        return JSON.stringify({ ok: false, error: '缺少有效的 target_qq' });
+                    const res = await this.mute(session, target, mins, reason);
+                    this.emitModerationAction({
+                        actionId: `chat-mute-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+                        source: 'ai',
+                        groupId,
+                        userId: target,
+                        userName: target,
+                        messageId: String(session.messageId || ''),
+                        snippet: String(session.content || '').slice(0, 160),
+                        action: 'mute',
+                        deleted: false,
+                        durationMin: mins,
+                        reason,
+                        status: dryRun ? 'dry_run' : (res.ok ? 'executed' : 'failed'),
+                        approverId: String(session.userId || ''),
+                        dryRun,
+                    });
+                    return JSON.stringify({ ok: res.ok, message: res.message, dryRun });
+                },
+            },
+            {
+                name: 'unmute_member',
+                description: '解除群内指定成员的禁言。',
+                parameters: {
+                    type: 'object',
+                    properties: {
+                        target_qq: { type: 'string', description: '目标成员 QQ 号' },
+                        reason: { type: 'string', description: '解禁原因' },
+                    },
+                    required: ['target_qq'],
+                },
+                execute: async (args) => {
+                    const target = String(args?.target_qq || '').replace(/\D/g, '');
+                    const reason = String(args?.reason || '管理员指令解禁').slice(0, 200);
+                    if (!target)
+                        return JSON.stringify({ ok: false, error: '缺少有效的 target_qq' });
+                    const res = await this.unmute(session, target, reason);
+                    return JSON.stringify({ ok: res.ok, message: res.message, dryRun });
+                },
+            },
+            {
+                name: 'delete_message',
+                description: '撤回群内指定 message_id 的消息（从上下文 [id=...] 读取）。',
+                parameters: {
+                    type: 'object',
+                    properties: {
+                        message_id: { type: 'string', description: '要撤回的消息 ID' },
+                        reason: { type: 'string', description: '撤回原因' },
+                    },
+                    required: ['message_id'],
+                },
+                execute: async (args) => {
+                    const msgId = String(args?.message_id || '').trim();
+                    const reason = String(args?.reason || '管理员指令撤回').slice(0, 200);
+                    if (!msgId)
+                        return JSON.stringify({ ok: false, error: '缺少 message_id' });
+                    const deleted = await this.deleteMessage({ ...session, messageId: msgId }, policy);
+                    this.emitModerationAction({
+                        actionId: `chat-del-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+                        source: 'ai',
+                        groupId,
+                        userId: String(session.userId || ''),
+                        userName: String(session.userId || ''),
+                        messageId: msgId,
+                        snippet: '',
+                        action: 'delete',
+                        deleted,
+                        durationMin: 0,
+                        reason,
+                        status: dryRun ? 'dry_run' : (deleted ? 'executed' : 'failed'),
+                        approverId: String(session.userId || ''),
+                        dryRun,
+                    });
+                    return JSON.stringify({ ok: dryRun ? true : deleted, dryRun, message: dryRun ? '演练模式：已模拟撤回' : (deleted ? '已撤回消息' : '撤回失败') });
+                },
+            },
+            {
+                name: 'propose_kick',
+                description: '发起踢人审批单（不会立即踢人，生成短单号供群主/管理员/主人二次确认）。',
+                parameters: {
+                    type: 'object',
+                    properties: {
+                        target_qq: { type: 'string', description: '目标成员 QQ 号' },
+                        reason: { type: 'string', description: '踢人原因' },
+                    },
+                    required: ['target_qq', 'reason'],
+                },
+                execute: async (args) => {
+                    const target = String(args?.target_qq || '').replace(/\D/g, '');
+                    const reason = String(args?.reason || '管理员发起踢人审批').slice(0, 200);
+                    if (!target)
+                        return JSON.stringify({ ok: false, error: '缺少有效的 target_qq' });
+                    const actionId = `chat-kick-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+                    if (dryRun) {
+                        this.emitModerationAction({
+                            actionId,
+                            source: 'ai',
+                            groupId,
+                            userId: target,
+                            userName: target,
+                            messageId: String(session.messageId || ''),
+                            snippet: String(session.content || '').slice(0, 160),
+                            action: 'propose_kick',
+                            deleted: false,
+                            durationMin: 0,
+                            reason,
+                            status: 'dry_run',
+                            dryRun: true,
+                        });
+                        return JSON.stringify({ ok: true, dryRun: true, message: '演练模式：已模拟发起踢人审批单' });
+                    }
+                    const ticket = this.kickApprovals.create({
+                        actionId,
+                        groupId,
+                        targetUserId: target,
+                        targetName: target,
+                        messageId: String(session.messageId || ''),
+                        snippet: String(session.content || '').slice(0, 160),
+                        reason,
+                        severity: 'high',
+                        ttlMinutes: Number(this.config.aiModerationApprovalTtlMinutes ?? 10),
+                    });
+                    this.emitModerationAction({
+                        actionId,
+                        ticketId: ticket.id,
+                        source: 'ai',
+                        groupId,
+                        userId: target,
+                        userName: target,
+                        messageId: String(session.messageId || ''),
+                        snippet: String(session.content || '').slice(0, 160),
+                        action: 'propose_kick',
+                        deleted: false,
+                        durationMin: 0,
+                        reason,
+                        status: 'pending_approval',
+                        dryRun: false,
+                    });
+                    return JSON.stringify({
+                        ok: true,
+                        ticket_id: ticket.id,
+                        message: `已创建踢人审批单 #${ticket.id}（目标 ${target}），请发送 [approve] #${ticket.id} 确认执行或 [reject] #${ticket.id} 取消。`,
+                    });
+                },
+            },
+        ];
+    }
     /** 清理过期踢人审批单并上报监控 */
     flushExpiredKickApprovals() {
         const expired = this.kickApprovals.pruneExpired();

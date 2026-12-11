@@ -100,46 +100,54 @@ test('web-search: DuckDuckGo Lite 解析与多源降级', async () => {
   assert.match(out, /文档指南/);
 });
 
-test('read-webpage: SSRF 内网拦截、B站 API、Jina 渲染与反爬 blocked 提示', async () => {
+test('read-webpage: SSRF 内网拦截、Set-Cookie 握手重试、JSON-LD 提取与反爬 blocked 自救建议', async () => {
   const blockedLocal = await readWebpageMulti('http://127.0.0.1:5140/secret', { fetchImpl: async () => ({ ok: true }) });
   assert.equal(blockedLocal.ok, false);
   assert.equal(blockedLocal.reason, 'blocked-private-host');
 
-  const biliFetch = async (url) => {
-    if (String(url).includes('api.bilibili.com')) {
+  // 通用 412 + Set-Cookie 自动握手重试 + JSON-LD 提取（不绑定特定站点）
+  let attempts = 0;
+  const cookieHandshakeFetch = async (_url, init) => {
+    attempts += 1;
+    if (attempts === 1) {
       return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          code: 0,
-          data: {
-            bvid: 'BV1xx411c7mD',
-            title: '测试视频标题',
-            owner: { name: '测试UP' },
-            tname: '科技',
-            desc: '视频简介内容',
-            stat: { view: 1234, like: 56 },
-          },
-        }),
+        ok: false,
+        status: 412,
+        headers: { get: (k) => (k.toLowerCase() === 'set-cookie' ? 'sid=abc123; Path=/' : null) },
+        text: async () => 'precondition failed',
       };
     }
-    return { ok: false, status: 404, text: async () => '' };
+    assert.match(String(init?.headers?.Cookie || ''), /sid=abc123/);
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => 'text/html; charset=utf-8' },
+      text: async () => `
+        <html><head>
+          <meta property="og:title" content="通用动态页面标题" />
+          <script type="application/ld+json">{"headline":"测试报道","description":"这是来自 JSON-LD 的完整摘要信息，用来验证 SPA 首屏提取能力。"}</script>
+        </head><body><div id="app"></div></body></html>
+      `,
+    };
   };
-  const biliDoc = await readWebpageMulti('https://www.bilibili.com/video/BV1xx411c7mD', { fetchImpl: biliFetch });
-  assert.equal(biliDoc.ok, true);
-  assert.equal(biliDoc.kind, 'B站视频');
-  assert.match(biliDoc.content, /测试视频标题/);
+  const doc = await readWebpageMulti('https://dynamic.example.com/item/123', { fetchImpl: cookieHandshakeFetch });
+  assert.equal(doc.ok, true);
+  assert.equal(attempts, 2);
+  assert.equal(doc.title, '通用动态页面标题');
+  assert.match(doc.content, /JSON-LD/);
 
   const antiBotFetch = async () => ({
     ok: false,
     status: 403,
+    headers: { get: () => null },
     text: async () => 'Access Denied',
   });
   const tool = createReadWebpageTool({ fetchImpl: antiBotFetch, timeoutMs: 2000 });
-  const blockedOut = await tool.execute({ url: 'https://protected.example.com/post/1' }, {});
+  const blockedOut = await tool.execute({ url: 'https://protected.example.com/post/42' }, {});
   const json = JSON.parse(blockedOut);
   assert.equal(json.ok, false);
   assert.equal(json.blocked, true);
+  assert.ok(Array.isArray(json.suggested_queries) && json.suggested_queries.length > 0);
   assert.match(json.hint, /web_search/);
 });
 

@@ -1,14 +1,13 @@
 /**
- * 多级抗反爬网页读取工具（read_webpage）。
+ * 通用多级抗反爬网页读取工具（read_webpage）。
  *
- * 读取优先级（零额外 Key，跨模型通用）：
- * 1. 站点公开 API 适配器：GitHub（仓库/Issue/PR）、npm、B站（video/b23.tv）、Wikipedia / 萌娘百科
- * 2. Jina Reader（https://r.jina.ai/{url}，内置无头渲染过 SPA / JS 与基础反爬，转 Markdown）
- * 3. DeepSeek Fetch（仅在 DeepSeek 环境下尝试）
- * 4. 直连 HTML 抓取 + 正文清洗兜底（带反爬/登录墙检测）
+ * 设计原则：不靠堆砌站点硬编码，用通用机制覆盖绝大多数静态页、SPA 动态页和基础反爬页：
+ * 1. 智能直连（完整现代浏览器头 + 首次 Set-Cookie 自动握手重试 + 正文/OG/JSON-LD/SPA 首屏元数据通用提取）
+ * 2. 服务端 Fetch（仅在当前 API 环境支持时自动启用，不强绑特定模型厂商）
+ * 3. 无头渲染代理（Jina Reader 严格短超时兜底，绝不拖死整轮工具预算）
+ * 4. 快速失败与自救：遇到强反爬/登录墙秒级返回 `blocked` 与建议搜索词，让大模型在下一轮用 `web_search` 曲线救国。
  *
- * 支持 `focus` 参数按段落相关性打分截取最相关片段；
- * 若遇到强反爬/登录墙，明确返回 `blocked` 并引导模型改用 `web_search` 搜站外讨论。
+ * 保留既有 GitHub/npm 基础适配器作为轻量加速，不再为单站点堆砌特化脚本。
  */
 import { type PageDoc } from '../pageread';
 import type { ToolDefinition } from './types';
@@ -24,11 +23,17 @@ export interface ReadWebpageToolOptions {
 }
 /** 按 focus 关键词对段落相关性打分，优先保留最相关内容而不是盲截前 N 字。 */
 export declare function selectRelevantChunks(content: string, focus: string, maxChars: number): string;
+/** 通用提取 HTML 中的结构化元数据（title / meta description / OG / JSON-LD），专门补强 SPA 页面。 */
+export declare function extractStructuredMetadata(html: string): {
+    title: string;
+    summary: string;
+};
 export declare function readWebpageMulti(rawUrl: string, options?: ReadWebpageToolOptions & {
     signal?: AbortSignal;
 }): Promise<PageDoc & {
     blocked?: boolean;
     tried?: string[];
+    suggestedQueries?: string[];
 }>;
 export declare function createReadWebpageTool(options: ReadWebpageToolOptions): ToolDefinition<{
     url: string;
