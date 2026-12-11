@@ -13,6 +13,22 @@ const { getAiRuntimeFacade } = require("./ai/runtime");
 const { getSdkFacade } = require("./ai/sdk");
 const { SqliteMemoryStore } = require("./memory/sqlite-store");
 const { findGroupRule } = require("./core/group-rule");
+const {
+    execDeleteMessage,
+    execGuildKick,
+    execGuildMute,
+    fetchGroupMembers,
+    filterGroupMembers,
+} = require("./core/guild-actions");
+const {
+    KickApprovalStore,
+    parseApprovalCommand,
+    parseApprovalReplyText,
+} = require("./ai/moderation/approval");
+const {
+    evaluateModerationWithAi,
+    shouldScreenWithAi,
+} = require("./ai/moderation/engine");
 let PLUGIN_VERSION = 'unknown';
 try {
     PLUGIN_VERSION = require('../package.json').version || 'unknown';
@@ -294,6 +310,8 @@ class QQGroupManagerService extends koishi_1.Service {
         this.ctx = ctx;
         this.config = config;
         this._logger = ctx.logger('nestim-qq-group-manager');
+        this.kickApprovals = new KickApprovalStore();
+        this.aiModerationCooldown = new Map();
         // 进程级共享钩子：主插件重载后仍是同一个对象，外部插件注册的钩子不会丢。
         const sharedHooks = getSharedAiHooks(this._logger);
         this.ai = new AiEngine(this, { hooks: sharedHooks });
@@ -2445,6 +2463,33 @@ class QQGroupManagerService extends koishi_1.Service {
         const matched = guildId.match(/\d+/)?.[0];
         return matched ?? guildId;
     }
+    isDryRun(session) {
+        const currentGuild = this.normalizeGuildId(session?.guildId);
+        if (currentGuild) {
+            const rule = findGroupRule(this.config.groupRules, currentGuild, (value) => this.normalizeGuildId(value));
+            if (rule && typeof rule.dryRun === 'boolean')
+                return rule.dryRun;
+        }
+        return Boolean(this.config.dryRun);
+    }
+    emitModerationAction(payload) {
+        try {
+            this.events?.emit?.('moderation.action', {
+                at: Date.now(),
+                ...payload,
+            });
+        }
+        catch { /* 监控事件失败不影响主流程 */ }
+    }
+    emitModerationApproval(payload) {
+        try {
+            this.events?.emit?.('moderation.approval', {
+                at: Date.now(),
+                ...payload,
+            });
+        }
+        catch { /* 监控事件失败不影响主流程 */ }
+    }
     resolveModerationPolicy(session) {
         const currentGuild = this.normalizeGuildId(session.guildId);
         const rule = findGroupRule(this.config.groupRules, currentGuild, (value) => this.normalizeGuildId(value));
@@ -2463,6 +2508,11 @@ class QQGroupManagerService extends koishi_1.Service {
             enableAutoKick: this.config.enableAutoKick,
             autoKickThreshold: this.config.autoKickViolationThreshold,
             violationWindowMinutes: this.config.autoViolationWindowMinutes,
+            dryRun: Boolean(this.config.dryRun),
+            aiModerationEnabled: Boolean(this.config.enableAiModeration),
+            aiModerationMode: String(this.config.aiModerationMode || 'all'),
+            aiModerationMaxMuteMinutes: Number(this.config.aiModerationMaxMuteMinutes ?? 60),
+            aiModerationAllowKickPropose: this.config.aiModerationAllowKickPropose !== false,
         } : {
             bannedWords: rule.bannedWords,
             strongKeywords: (Array.isArray(rule.strongKeywords) && rule.strongKeywords.length)
@@ -2480,6 +2530,15 @@ class QQGroupManagerService extends koishi_1.Service {
             enableAutoKick: rule.autoKickEnabled ?? this.config.enableAutoKick,
             autoKickThreshold: rule.autoKickThreshold ?? this.config.autoKickViolationThreshold,
             violationWindowMinutes: rule.autoViolationWindowMinutes ?? this.config.autoViolationWindowMinutes,
+            dryRun: typeof rule.dryRun === 'boolean' ? rule.dryRun : Boolean(this.config.dryRun),
+            aiModerationEnabled: typeof rule.aiModerationEnabled === 'boolean'
+                ? rule.aiModerationEnabled
+                : Boolean(this.config.enableAiModeration),
+            aiModerationMode: String(rule.aiModerationMode || this.config.aiModerationMode || 'all'),
+            aiModerationMaxMuteMinutes: Number(rule.aiModerationMaxMuteMinutes ?? this.config.aiModerationMaxMuteMinutes ?? 60),
+            aiModerationAllowKickPropose: typeof rule.aiModerationAllowKickPropose === 'boolean'
+                ? rule.aiModerationAllowKickPropose
+                : (this.config.aiModerationAllowKickPropose !== false),
         };
         const db = this.getQqgmDb();
         if (db && db.getWordRules) {
@@ -2735,19 +2794,21 @@ class QQGroupManagerService extends koishi_1.Service {
         }
         return null;
     }
-    async deleteMessage(session) {
-        const onebot = this.getOneBotApi(session);
-        const messageId = session.messageId;
-        if (!onebot?.deleteMsg || !messageId)
-            return false;
-        try {
-            await onebot.deleteMsg(messageId);
-            return true;
-        }
-        catch (error) {
-            this._logger.warn(`[moderation] 撤回失败: ${String(error)} | ${this.sessionTag(session)}`);
+    async deleteMessage(session, policy) {
+        const dryRun = typeof policy?.dryRun === 'boolean' ? policy.dryRun : this.isDryRun(session);
+        if (dryRun) {
+            this._logger.info(`[moderation][dry-run] 模拟撤回 msg=${session?.messageId || '-'} | ${this.sessionTag(session)}`);
             return false;
         }
+        const messageId = session?.messageId;
+        if (!messageId)
+            return false;
+        const res = await execDeleteMessage(session, String(session.channelId || session.guildId || ''), String(messageId));
+        if (!res.ok) {
+            this._logger.warn(`[moderation] 撤回失败: ${String(res.error || 'unknown')} | ${this.sessionTag(session)}`);
+            return false;
+        }
+        return true;
     }
     async shouldExemptViolationPunish(session) {
         if (!session?.userId || !session.guildId || session.platform !== 'onebot')
@@ -3492,19 +3553,22 @@ class QQGroupManagerService extends koishi_1.Service {
             return;
         if (await this.handleJoinRequestReviewMessage(session))
             return;
+        if (await this.handleKickApprovalMessage(session))
+            return;
         if (session.platform === 'onebot') {
             const policy = this.resolveModerationPolicy(session);
             const violation = await this.detectViolation(session, policy);
             if (violation) {
+                const snippet = String(this.extractTextForFilter(session) || `[${violation.type}]`).slice(0, 160);
                 let deleted = false;
                 if (policy.autoDeleteViolation) {
-                    deleted = await this.deleteMessage(session);
+                    deleted = await this.deleteMessage(session, policy);
                 }
                 const scoreInfo = violation.assessment
                     ? ` score=${violation.assessment.total} hits=${violation.assessment.evaluations.map((item) => `${item.keyword}:${item.gained}${item.exact ? '' : '/fuzzy'}`).join(',')}`
                     : '';
-                this._logger.warn(`[moderation] type=${violation.type} detail="${violation.detail}"${scoreInfo} deleted=${deleted} | ${this.sessionTag(session)}`);
-                if (policy.sendViolationNotice) {
+                this._logger.warn(`[moderation] type=${violation.type} detail="${violation.detail}"${scoreInfo} deleted=${deleted} dryRun=${policy.dryRun} | ${this.sessionTag(session)}`);
+                if (policy.sendViolationNotice && !policy.dryRun) {
                     const notice = violation.type === 'banned-word'
                         ? `检测到违禁内容（评分 ${violation.assessment?.total ?? '-'}），消息已处理。`
                         : violation.type === 'card'
@@ -3517,12 +3581,21 @@ class QQGroupManagerService extends koishi_1.Service {
                         // ignore notice failures
                     }
                 }
+                let finalAction = deleted ? 'delete' : 'warn';
+                let durationMin = 0;
                 // 自动管控：累计违规达到阈值后自动禁言/自动踢人
-                if (policy.enableAutoMute || policy.enableAutoKick) {
+                if ((policy.enableAutoMute || policy.enableAutoKick) && !policy.dryRun) {
                     try {
                         const punish = await this.autoModerationPunish(session, policy);
                         if (punish) {
                             this._logger.info(`[auto-moderation] action=${punish.action} ok=${punish.ok} count=${punish.count} | ${this.sessionTag(session)}`);
+                            if (punish.action === 'mute') {
+                                finalAction = 'mute';
+                                durationMin = Number(policy.autoMuteMinutes || 10);
+                            }
+                            else if (punish.action === 'kick') {
+                                finalAction = 'kick';
+                            }
                             if (punish.action !== 'none') {
                                 if (policy.sendViolationNotice) {
                                     try {
@@ -3542,7 +3615,34 @@ class QQGroupManagerService extends koishi_1.Service {
                         this._logger.warn(`[auto-moderation] failed: ${String(error)} | ${this.sessionTag(session)}`);
                     }
                 }
+                // 规则已处理的消息不二次送 AI，但统一记录进监控表
+                this.emitModerationAction({
+                    actionId: `rule-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+                    source: 'rule',
+                    groupId: String(session.guildId || ''),
+                    userId: String(session.userId || ''),
+                    userName: String(session.author?.nick || session.author?.name || session.username || session.userId || ''),
+                    messageId: String(session.messageId || ''),
+                    snippet,
+                    action: finalAction,
+                    deleted,
+                    durationMin,
+                    reason: String(violation.detail || violation.type),
+                    status: policy.dryRun ? 'dry_run' : 'executed',
+                    dryRun: Boolean(policy.dryRun),
+                });
                 return;
+            }
+            // 规则粗筛未命中时，若该群开启 AI 自动管控，则送 AI 补漏谐音/变体/语义违规
+            if (policy.aiModerationEnabled) {
+                try {
+                    const handledByAi = await this.handleAiModeration(session, policy);
+                    if (handledByAi)
+                        return;
+                }
+                catch (error) {
+                    this._logger.warn(`[ai-moderation] failed: ${String(error)} | ${this.sessionTag(session)}`);
+                }
             }
         }
         try {
@@ -3554,6 +3654,465 @@ class QQGroupManagerService extends koishi_1.Service {
         if (await this.handleReminderRequest(session))
             return;
         await this.ai.handle(session);
+    }
+    /**
+     * 为群主 / 管理员 / 插件主人的群聊对话提供受控群管工具。
+     * 普通成员对话绝不挂载，防止提示词注入越权。
+     */
+    async buildChatAdminTools(session) {
+        if (!session?.guildId || session.platform !== 'onebot')
+            return [];
+        const authorized = await this.shouldExemptViolationPunish(session);
+        if (!authorized)
+            return [];
+        const policy = this.resolveModerationPolicy(session);
+        const maxMute = Math.max(1, Math.min(43200, Number(policy.aiModerationMaxMuteMinutes ?? 60)));
+        const dryRun = Boolean(policy.dryRun);
+        const groupId = String(session.guildId);
+        return [
+            {
+                name: 'find_group_member',
+                description: '按昵称、群名片或 QQ 号查找本群成员，返回匹配的真实 QQ 号和群内角色。当管理员只说了昵称没说 QQ 号时，先调用本工具查出 QQ 号。',
+                parameters: {
+                    type: 'object',
+                    properties: {
+                        keyword: { type: 'string', description: '群名片、昵称或 QQ 号关键词' },
+                    },
+                    required: ['keyword'],
+                },
+                execute: async (args) => {
+                    const kw = String(args?.keyword || '').trim();
+                    if (!kw)
+                        return JSON.stringify({ ok: false, error: 'keyword 不能为空' });
+                    const fetched = await fetchGroupMembers(session, groupId);
+                    if (!fetched.ok)
+                        return JSON.stringify({ ok: false, error: fetched.error });
+                    const hits = filterGroupMembers(fetched.members, kw, 8);
+                    if (!hits.length)
+                        return JSON.stringify({ ok: true, count: 0, members: [], hint: `群里未找到匹配「${kw}」的成员` });
+                    return JSON.stringify({ ok: true, count: hits.length, members: hits });
+                },
+            },
+            {
+                name: 'mute_member',
+                description: `禁言群内指定成员（时长 1~${maxMute} 分钟）。仅在群主/管理员明确要求禁言时调用。`,
+                parameters: {
+                    type: 'object',
+                    properties: {
+                        target_qq: { type: 'string', description: '目标成员 QQ 号（从上下文 #QQ号 读取，不要编造）' },
+                        minutes: { type: 'integer', description: `禁言分钟数（1~${maxMute}）` },
+                        reason: { type: 'string', description: '禁言原因' },
+                    },
+                    required: ['target_qq', 'minutes'],
+                },
+                execute: async (args) => {
+                    const target = String(args?.target_qq || '').replace(/\D/g, '');
+                    const mins = Math.max(1, Math.min(maxMute, Math.round(Number(args?.minutes || 10))));
+                    const reason = String(args?.reason || '管理员指令禁言').slice(0, 200);
+                    if (!target)
+                        return JSON.stringify({ ok: false, error: '缺少有效的 target_qq' });
+                    const res = await this.mute(session, target, mins, reason);
+                    this.emitModerationAction({
+                        actionId: `chat-mute-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+                        source: 'ai',
+                        groupId,
+                        userId: target,
+                        userName: target,
+                        messageId: String(session.messageId || ''),
+                        snippet: String(session.content || '').slice(0, 160),
+                        action: 'mute',
+                        deleted: false,
+                        durationMin: mins,
+                        reason,
+                        status: dryRun ? 'dry_run' : (res.ok ? 'executed' : 'failed'),
+                        approverId: String(session.userId || ''),
+                        dryRun,
+                    });
+                    return JSON.stringify({ ok: res.ok, message: res.message, dryRun });
+                },
+            },
+            {
+                name: 'unmute_member',
+                description: '解除群内指定成员的禁言。',
+                parameters: {
+                    type: 'object',
+                    properties: {
+                        target_qq: { type: 'string', description: '目标成员 QQ 号' },
+                        reason: { type: 'string', description: '解禁原因' },
+                    },
+                    required: ['target_qq'],
+                },
+                execute: async (args) => {
+                    const target = String(args?.target_qq || '').replace(/\D/g, '');
+                    const reason = String(args?.reason || '管理员指令解禁').slice(0, 200);
+                    if (!target)
+                        return JSON.stringify({ ok: false, error: '缺少有效的 target_qq' });
+                    const res = await this.unmute(session, target, reason);
+                    return JSON.stringify({ ok: res.ok, message: res.message, dryRun });
+                },
+            },
+            {
+                name: 'delete_message',
+                description: '撤回群内指定 message_id 的消息（从上下文 [id=...] 读取）。',
+                parameters: {
+                    type: 'object',
+                    properties: {
+                        message_id: { type: 'string', description: '要撤回的消息 ID' },
+                        reason: { type: 'string', description: '撤回原因' },
+                    },
+                    required: ['message_id'],
+                },
+                execute: async (args) => {
+                    const msgId = String(args?.message_id || '').trim();
+                    const reason = String(args?.reason || '管理员指令撤回').slice(0, 200);
+                    if (!msgId)
+                        return JSON.stringify({ ok: false, error: '缺少 message_id' });
+                    const deleted = await this.deleteMessage({ ...session, messageId: msgId }, policy);
+                    this.emitModerationAction({
+                        actionId: `chat-del-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+                        source: 'ai',
+                        groupId,
+                        userId: String(session.userId || ''),
+                        userName: String(session.userId || ''),
+                        messageId: msgId,
+                        snippet: '',
+                        action: 'delete',
+                        deleted,
+                        durationMin: 0,
+                        reason,
+                        status: dryRun ? 'dry_run' : (deleted ? 'executed' : 'failed'),
+                        approverId: String(session.userId || ''),
+                        dryRun,
+                    });
+                    return JSON.stringify({ ok: dryRun ? true : deleted, dryRun, message: dryRun ? '演练模式：已模拟撤回' : (deleted ? '已撤回消息' : '撤回失败') });
+                },
+            },
+            {
+                name: 'propose_kick',
+                description: '发起踢人审批单（不会立即踢人，生成短单号供群主/管理员/主人二次确认）。',
+                parameters: {
+                    type: 'object',
+                    properties: {
+                        target_qq: { type: 'string', description: '目标成员 QQ 号' },
+                        reason: { type: 'string', description: '踢人原因' },
+                    },
+                    required: ['target_qq', 'reason'],
+                },
+                execute: async (args) => {
+                    const target = String(args?.target_qq || '').replace(/\D/g, '');
+                    const reason = String(args?.reason || '管理员发起踢人审批').slice(0, 200);
+                    if (!target)
+                        return JSON.stringify({ ok: false, error: '缺少有效的 target_qq' });
+                    const actionId = `chat-kick-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+                    if (dryRun) {
+                        this.emitModerationAction({
+                            actionId,
+                            source: 'ai',
+                            groupId,
+                            userId: target,
+                            userName: target,
+                            messageId: String(session.messageId || ''),
+                            snippet: String(session.content || '').slice(0, 160),
+                            action: 'propose_kick',
+                            deleted: false,
+                            durationMin: 0,
+                            reason,
+                            status: 'dry_run',
+                            dryRun: true,
+                        });
+                        return JSON.stringify({ ok: true, dryRun: true, message: '演练模式：已模拟发起踢人审批单' });
+                    }
+                    const ticket = this.kickApprovals.create({
+                        actionId,
+                        groupId,
+                        targetUserId: target,
+                        targetName: target,
+                        messageId: String(session.messageId || ''),
+                        snippet: String(session.content || '').slice(0, 160),
+                        reason,
+                        severity: 'high',
+                        ttlMinutes: Number(this.config.aiModerationApprovalTtlMinutes ?? 10),
+                    });
+                    this.emitModerationAction({
+                        actionId,
+                        ticketId: ticket.id,
+                        source: 'ai',
+                        groupId,
+                        userId: target,
+                        userName: target,
+                        messageId: String(session.messageId || ''),
+                        snippet: String(session.content || '').slice(0, 160),
+                        action: 'propose_kick',
+                        deleted: false,
+                        durationMin: 0,
+                        reason,
+                        status: 'pending_approval',
+                        dryRun: false,
+                    });
+                    return JSON.stringify({
+                        ok: true,
+                        ticket_id: ticket.id,
+                        message: `已创建踢人审批单 #${ticket.id}（目标 ${target}），请发送 [approve] #${ticket.id} 确认执行或 [reject] #${ticket.id} 取消。`,
+                    });
+                },
+            },
+        ];
+    }
+    /** 清理过期踢人审批单并上报监控 */
+    flushExpiredKickApprovals() {
+        const expired = this.kickApprovals.pruneExpired();
+        for (const ticket of expired) {
+            this.emitModerationApproval({
+                actionId: ticket.actionId,
+                ticketId: ticket.id,
+                groupId: ticket.groupId,
+                userId: ticket.targetUserId,
+                status: 'expired',
+                approverId: '',
+            });
+        }
+    }
+    /** 处理管理员/群主/插件主人的踢人审批（支持 `[approve]/[reject] #K101` 或引用审批消息回复“同意/拒绝”）。 */
+    async handleKickApprovalMessage(session) {
+        if (!session?.guildId)
+            return false;
+        this.flushExpiredKickApprovals();
+        const raw = String(session.content || '').trim();
+        if (!raw)
+            return false;
+        const groupId = String(session.guildId);
+        let decision = null;
+        let ticket = null;
+        const cmd = parseApprovalCommand(raw);
+        if (cmd) {
+            decision = cmd.decision;
+            ticket = this.kickApprovals.findPending(groupId, cmd.code);
+            if (!ticket) {
+                const isAdmin = await this.shouldExemptViolationPunish(session);
+                if (isAdmin) {
+                    await session.send(this.styleText(cmd.code ? `未找到待审批踢人单 #${cmd.code}（可能已处理或已过期）。` : '当前群没有待审批的踢人申请。'));
+                }
+                return true;
+            }
+        }
+        else if (session.quote?.id) {
+            const replyDecision = parseApprovalReplyText(raw);
+            if (!replyDecision)
+                return false;
+            ticket = this.kickApprovals.findPendingByNotice(groupId, String(session.quote.id));
+            if (!ticket)
+                return false;
+            decision = replyDecision;
+        }
+        else {
+            return false;
+        }
+        // 仅群主、群管理员、插件主人（allowedUserIds）允许审批
+        const authorized = await this.shouldExemptViolationPunish(session);
+        if (!authorized) {
+            await session.send(this.styleText('只有群主、管理员或插件主人可以审批踢人申请。'));
+            return true;
+        }
+        const approverId = String(session.userId || '');
+        const resolved = this.kickApprovals.resolve(groupId, ticket.id, decision, approverId);
+        if (!resolved.ok || !resolved.ticket) {
+            await session.send(this.styleText(resolved.error || '审批处理失败。'));
+            return true;
+        }
+        const targetTicket = resolved.ticket;
+        if (decision === 'reject') {
+            this.emitModerationApproval({
+                actionId: targetTicket.actionId,
+                ticketId: targetTicket.id,
+                groupId,
+                userId: targetTicket.targetUserId,
+                status: 'rejected',
+                approverId,
+            });
+            await session.send(this.styleText(`已驳回踢人申请 #${targetTicket.id}（目标：${targetTicket.targetName}）。`));
+            return true;
+        }
+        // 审批通过：执行踢人（尊重分群/全局 dryRun）
+        const kickRes = await this.kick(session, targetTicket.targetUserId, `[AI管控审批#${targetTicket.id}] ${targetTicket.reason}`, false);
+        const finalStatus = kickRes.ok ? 'approved' : 'failed';
+        this.emitModerationApproval({
+            actionId: targetTicket.actionId,
+            ticketId: targetTicket.id,
+            groupId,
+            userId: targetTicket.targetUserId,
+            status: finalStatus,
+            approverId,
+            note: kickRes.message,
+        });
+        await session.send(this.styleText(kickRes.ok
+            ? `审批通过 #${targetTicket.id}：${kickRes.message}`
+            : `审批通过 #${targetTicket.id}，但执行失败：${kickRes.message}`));
+        return true;
+    }
+    /** 规则粗筛未命中时的 AI 语义/谐音补漏管控。返回 true 表示已处置，不再走复读/闲聊。 */
+    async handleAiModeration(session, policy) {
+        if (!session?.guildId || !session?.userId)
+            return false;
+        if (!this.config.aiApiKey || !this.config.aiModel)
+            return false;
+        // 权限免疫铁律：Bot 自身、插件主人、群主、管理员绝对免疫
+        if (await this.shouldExemptViolationPunish(session))
+            return false;
+        const text = String(this.extractTextForFilter(session) || '').trim();
+        if (!text)
+            return false;
+        // 同用户防连环冷却
+        const cooldownSec = Math.max(0, Number(this.config.aiModerationUserCooldownSeconds ?? 30));
+        const cooldownKey = `${session.guildId}:${session.userId}`;
+        const lastAt = this.aiModerationCooldown.get(cooldownKey) || 0;
+        if (cooldownSec > 0 && Date.now() - lastAt < cooldownSec * 1000)
+            return false;
+        // 计算规则低分疑似 / 白名单豁免提示
+        const strongEval = this.evaluateBannedWords(text, { bannedWords: policy?.strongKeywords ?? [] });
+        const normalEval = this.evaluateBannedWords(text, policy);
+        const bypass = await this.checkWhitelistBypass(session, policy, text);
+        const hasRulePartialHit = strongEval.total > 0 || normalEval.total > 0;
+        const screen = shouldScreenWithAi({
+            text,
+            mode: policy.aiModerationMode === 'all' ? 'all' : 'hybrid',
+            hasRulePartialHit,
+            whitelistBypassed: Boolean(bypass && normalEval.total > 0),
+            hasLinkOrCard: /https?:\/\//i.test(text),
+        });
+        if (!screen.screen)
+            return false;
+        const ruleHints = [];
+        if (strongEval.total > 0)
+            ruleHints.push(`强词部分命中(${strongEval.total}分): ${strongEval.evaluations.map((e) => e.keyword).join('、')}`);
+        if (normalEval.total > 0)
+            ruleHints.push(`违禁词部分命中(${normalEval.total}分): ${normalEval.evaluations.map((e) => e.keyword).join('、')}`);
+        if (bypass)
+            ruleHints.push(`命中白名单词「${bypass.keyword}」已被规则豁免，请结合语境判断是否存在夹带绕过`);
+        const recentRecords = this.ai?.getRecentGroupRecords
+            ? this.ai.getRecentGroupRecords(String(session.guildId), 8)
+            : [];
+        const recentContext = recentRecords
+            .filter((r) => String(r.id || '') !== String(session.messageId || ''))
+            .map((r) => `${r.name || r.userId}: ${String(r.text || '').slice(0, 100)}`);
+        const prevViolation = this.violationRecords.get(cooldownKey);
+        const recentViolationCount = prevViolation ? Number(prevViolation.count || 0) : 0;
+        const userName = String(session.author?.nick || session.author?.name || session.username || session.userId);
+        const traceId = `mod-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        const decision = await evaluateModerationWithAi(
+            (req) => this.ai.callModelForSubmodule(req, {
+                kind: 'moderation',
+                groupId: String(session.guildId),
+                traceId,
+                trigger: screen.reason,
+            }),
+            {
+                groupId: String(session.guildId),
+                userId: String(session.userId),
+                userName,
+                messageId: String(session.messageId || ''),
+                text,
+                bannedWords: Array.isArray(policy.bannedWords) ? policy.bannedWords : [],
+                strongKeywords: Array.isArray(policy.strongKeywords) ? policy.strongKeywords : [],
+                whitelistKeywords: Array.isArray(policy.whitelistKeywords) ? policy.whitelistKeywords : [],
+                recentContext,
+                recentViolationCount,
+                ruleHint: ruleHints.join('；'),
+                maxMuteMinutes: Number(policy.aiModerationMaxMuteMinutes ?? 60),
+                allowDelete: policy.autoDeleteViolation !== false,
+                allowKickPropose: policy.aiModerationAllowKickPropose !== false,
+                dryRun: Boolean(policy.dryRun),
+                model: String(this.config.aiModerationModel || '').trim() || this.config.aiModel,
+                traceId,
+            },
+        );
+        if (!decision.ok || !decision.handled)
+            return false;
+        this.aiModerationCooldown.set(cooldownKey, Date.now());
+        const actionId = traceId;
+        const snippet = text.slice(0, 160);
+        let deleted = false;
+        let status = policy.dryRun ? 'dry_run' : 'executed';
+        let ticketId = '';
+        if (decision.deleteMessage && policy.autoDeleteViolation !== false) {
+            deleted = await this.deleteMessage(session, policy);
+        }
+        if (decision.action === 'warn') {
+            if (!policy.dryRun) {
+                this.recordViolation(session, policy);
+                if (policy.sendViolationNotice) {
+                    try {
+                        await session.send(this.styleText(`提醒 ${userName}：${decision.reason}`));
+                    }
+                    catch { /* ignore */ }
+                }
+            }
+        }
+        else if (decision.action === 'mute') {
+            if (!policy.dryRun) {
+                this.recordViolation(session, policy);
+                const muteRes = await this.mute(session, String(session.userId), decision.muteMinutes, `[AI管控] ${decision.reason}`);
+                if (!muteRes.ok)
+                    status = 'failed';
+                if (policy.sendViolationNotice) {
+                    try {
+                        await session.send(this.styleText(muteRes.ok
+                            ? `已禁言 ${userName} ${decision.muteMinutes} 分钟（原因：${decision.reason}）。`
+                            : `AI 管控尝试禁言失败：${muteRes.message}`));
+                    }
+                    catch { /* ignore */ }
+                }
+            }
+        }
+        else if (decision.action === 'propose_kick') {
+            status = policy.dryRun ? 'dry_run' : 'pending_approval';
+            if (!policy.dryRun) {
+                this.recordViolation(session, policy);
+                const ticket = this.kickApprovals.create({
+                    actionId,
+                    groupId: String(session.guildId),
+                    targetUserId: String(session.userId),
+                    targetName: userName,
+                    messageId: String(session.messageId || ''),
+                    snippet,
+                    reason: decision.reason,
+                    severity: decision.severity,
+                    ttlMinutes: Number(this.config.aiModerationApprovalTtlMinutes ?? 10),
+                });
+                ticketId = ticket.id;
+                const notice = [
+                    `[AI管控踢人审批 #${ticket.id}]`,
+                    `目标：${userName}（${session.userId}）`,
+                    `原因：${decision.reason}`,
+                    `请群主/管理员/主人引用本条回复「同意」或「拒绝」，或发送 [approve] #${ticket.id} / [reject] #${ticket.id}（${Number(this.config.aiModerationApprovalTtlMinutes ?? 10)} 分钟内有效）。`,
+                ].join('\n');
+                try {
+                    const sent = await session.send(this.styleText(notice));
+                    const noticeId = Array.isArray(sent) ? sent[0] : sent;
+                    if (noticeId)
+                        this.kickApprovals.bindNoticeMessage(ticket.id, String(noticeId));
+                }
+                catch { /* ignore */ }
+            }
+        }
+        this._logger.info(`[ai-moderation] action=${decision.action} mute=${decision.muteMinutes}m deleted=${deleted} dryRun=${policy.dryRun} screen=${screen.reason} reason="${decision.reason}" | ${this.sessionTag(session)}`);
+        this.emitModerationAction({
+            actionId,
+            ticketId,
+            source: 'ai',
+            groupId: String(session.guildId),
+            userId: String(session.userId),
+            userName,
+            messageId: String(session.messageId || ''),
+            snippet,
+            action: decision.action,
+            deleted,
+            durationMin: decision.muteMinutes,
+            reason: decision.reason,
+            status,
+            dryRun: Boolean(policy.dryRun),
+            traceId,
+        });
+        return true;
     }
     /**
      * 待审入群申请的落盘文件路径。
@@ -3871,7 +4430,7 @@ class QQGroupManagerService extends koishi_1.Service {
             targetId: item.userId,
             reason: `${reason || ''}`,
         };
-        if (this.config.dryRun)
+        if (this.isDryRun(session))
             return this.createDryRunResult(plan);
         const bot = session.bot;
         if (!bot?.handleGuildMemberRequest) {
@@ -3967,25 +4526,23 @@ class QQGroupManagerService extends koishi_1.Service {
             targetId: targetIdRaw,
             reason,
         };
-        if (this.config.dryRun)
+        if (this.isDryRun(session))
             return this.createDryRunResult(plan);
-        const onebot = this.getOneBotApi(session);
-        if (!onebot?.setGroupKick) {
-            return { ok: false, message: '当前会话不支持 OneBot 踢人接口。' };
-        }
         const role = await this.getTargetRole(session, targetId);
         if (role === 'owner') {
             return { ok: false, message: '不能对群主执行踢人操作。' };
         }
-        try {
-            await onebot.setGroupKick(groupId, targetId, rejectAddRequest);
+        const res = await execGuildKick(session, groupId, targetId, rejectAddRequest);
+        if (res.ok) {
             // 手动踢出 → 加入本群黑名单
             await this.recordKickToBlacklist(session, targetIdRaw);
             return { ok: true, message: `已执行踢人: ${targetIdRaw}`, plan };
         }
-        catch (error) {
-            return { ok: false, message: `踢人失败: ${String(error)}`, plan };
-        }
+        return {
+            ok: false,
+            message: res.unsupported1404 ? res.error : `踢人失败: ${String(res.error || 'unknown')}`,
+            plan,
+        };
     }
     async mute(session, target, minutes, reason) {
         const targetIdRaw = this.parseTargetId(target);
@@ -4010,12 +4567,8 @@ class QQGroupManagerService extends koishi_1.Service {
             targetId: targetIdRaw,
             reason: reason ? `${reason}; minutes=${requestedMinutes}` : `minutes=${requestedMinutes}`,
         };
-        if (this.config.dryRun)
+        if (this.isDryRun(session))
             return this.createDryRunResult(plan);
-        const onebot = this.getOneBotApi(session);
-        if (!onebot?.setGroupBan) {
-            return { ok: false, message: '当前会话不支持 OneBot 禁言接口。' };
-        }
         if (this.config.allowedUserIds.includes(targetIdRaw)) {
             const actorRole = await this.resolveMemberRole(session);
             const bypass = this.config.allowAdminBypassWhitelistMute && (actorRole === 'owner' || actorRole === 'admin');
@@ -4030,14 +4583,16 @@ class QQGroupManagerService extends koishi_1.Service {
         if (role === 'admin' && !await this.isBotOwnerInGroup(session)) {
             return { ok: false, message: '喵~ bot 不是群主，不能对管理员禁言。' };
         }
-        try {
-            await onebot.setGroupBan(groupId, targetId, duration);
+        const res = await execGuildMute(session, groupId, targetId, duration, reason || '');
+        if (res.ok) {
             const capNote = capped ? '（已按 30 天上限处理）' : '';
             return { ok: true, message: `已执行禁言: ${targetIdRaw}, ${effectiveMinutes} 分钟${capNote}`, plan };
         }
-        catch (error) {
-            return { ok: false, message: `禁言失败: ${String(error)}`, plan };
-        }
+        return {
+            ok: false,
+            message: res.unsupported1404 ? res.error : `禁言失败: ${String(res.error || 'unknown')}`,
+            plan,
+        };
     }
     async unmute(session, target, reason) {
         const targetIdRaw = this.parseTargetId(target);
@@ -4055,23 +4610,21 @@ class QQGroupManagerService extends koishi_1.Service {
             targetId: targetIdRaw,
             reason,
         };
-        if (this.config.dryRun)
+        if (this.isDryRun(session))
             return this.createDryRunResult(plan);
-        const onebot = this.getOneBotApi(session);
-        if (!onebot?.setGroupBan) {
-            return { ok: false, message: '当前会话不支持 OneBot 禁言接口。' };
-        }
         const role = await this.getTargetRole(session, targetId);
         if (role === 'owner') {
             return { ok: false, message: '不能对群主执行解禁言操作。' };
         }
-        try {
-            await onebot.setGroupBan(groupId, targetId, 0);
+        const res = await execGuildMute(session, groupId, targetId, 0, reason || '');
+        if (res.ok) {
             return { ok: true, message: `已执行解禁言: ${targetIdRaw}`, plan };
         }
-        catch (error) {
-            return { ok: false, message: `解禁言失败: ${String(error)}`, plan };
-        }
+        return {
+            ok: false,
+            message: res.unsupported1404 ? res.error : `解禁言失败: ${String(res.error || 'unknown')}`,
+            plan,
+        };
     }
     async setAdmin(session, target, enable, reason) {
         const targetIdRaw = this.parseTargetId(target);
@@ -4089,7 +4642,7 @@ class QQGroupManagerService extends koishi_1.Service {
             targetId: targetIdRaw,
             reason,
         };
-        if (this.config.dryRun)
+        if (this.isDryRun(session))
             return this.createDryRunResult(plan);
         const onebot = this.getOneBotApi(session);
         if (!onebot?.setGroupAdmin) {

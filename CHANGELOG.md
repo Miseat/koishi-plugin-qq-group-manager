@@ -2,6 +2,70 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 1.8.0
+
+### 新增
+
+- **AI 自动群消息管控（`src/ai/moderation/`）**：
+  - 双层风控架构：第一层规则粗筛秒杀明显字面违规，第二层由大模型结合上下文、违禁词/强关键词与白名单直接做**语境与语义审查 + Tool Calling**（不再依赖前置关键词字典门控）；
+  - 受控工具集：`no_action` / `warn_member` / `delete_message` / `mute_member`（硬上限裁剪）/ `propose_kick`；
+  - 踢人审批闭环：AI 永不直接踢人，发起 `#Kxxx` 审批单，支持群主/管理员/插件主人通过 `[approve]/[reject]` 或引用消息回复「同意/拒绝」确认，超时自动过期；
+  - 支持全局与分群开关、`aiModerationModel` 独立管控模型、同用户冷却以及全局/分群 `dryRun` 演练模式；
+  - 新增 `moderation.action` / `moderation.approval` SDK 事件供 `qqgm-monitor` 与 `qqgm-webui` 持久化展示。
+- **大模型原生 Tool Calling 与有界工具循环（`src/ai/tools/`）**：
+  - `web_search`：零额外 Key 多源降级搜索（DeepSeek Search → Bing → DuckDuckGo Lite）；
+  - `read_webpage`：通用抗反爬网页读取（公开 API + 现代浏览器头与 `Set-Cookie` 握手重试 + OG/JSON-LD 提取 + 短超时渲染兜底，遇登录墙返回 `blocked` 引导模型改用搜索自救）；
+  - 群聊管理员受控群管工具：群主/管理员/插件主人对话自动挂载 `find_group_member`、`mute_member`、`unmute_member`、`delete_message`、`propose_kick`（普通成员绝不挂载）。
+- **跨协议群管兼容层（`src/core/guild-actions.ts`）**：禁言、解禁、踢人、撤回与群成员查询按 `Satori → OneBot 11 → raw action` 自动降级并缓存命中通道，遇 `1404` 自动切换。
+
+### 兼容性
+
+- 所有新增配置项均有安全默认值（`enableAiModeration` 默认关闭，搜索工具零 Key 开箱即用），旧配置（含 `aiModerationMode: hybrid`）完全兼容，无需迁移。
+
+### 测试
+
+- 新增 AI 管控、工具循环、多源搜索、网页读取与跨协议群管兼容层单测，全量 283 项测试通过。
+
+## 1.8.0-3（实验预发布）
+
+> 实验分支 `exp/v1.8` 第三次服务器验收版本。
+
+### 改进
+
+- 新增跨协议群管兼容层（`src/core/guild-actions.ts`）：禁言、解禁、踢人、撤回与群成员查询统一按 `Koishi/Satori 标准接口 → OneBot 11 → raw action` 自动降级，遇 `1404` 自动切换并缓存命中通道；全部通道均返回 `1404` 时给出明确提示「当前协议端不支持该群管接口（1404）」。
+- 管理员/群主/插件主人对话新增 `find_group_member` 工具：支持按群名片、昵称或 QQ 号模糊查出真实 QQ 号，直接说昵称即可联动禁言/解禁/踢人审批。
+
+## 1.8.0-2（实验预发布）
+
+> 实验分支 `exp/v1.8` 第二次服务器验收版本。
+
+### 改进
+
+- 通用网页读取引擎升级（不靠单站点硬编码）：
+  - 智能直连优先（完整现代浏览器头 + 首次 412/403 下发 `Set-Cookie` 自动握手重试 + HTML 正文/OG/JSON-LD 元数据通用提取）；
+  - 按当前 API 环境智能路由服务端 Fetch，Jina 渲染兜底严格短超时（3s），避免国内服务器被慢代理拖满整轮预算；
+  - 遇到强反爬/登录墙秒级返回 `blocked` 与 `suggested_queries`，保证大模型有充裕时间在第 2 轮用 `web_search` 自救。
+- 群聊对话受控群管工具：当发言人是群主 / 管理员 / 插件主人时，群聊 Tool Loop 自动挂载 `mute_member`、`unmute_member`、`delete_message`、`propose_kick`（普通成员对话绝不挂载，执行受 `dryRun` 保护并记录到监控）。
+
+## 1.8.0-1（实验预发布）
+
+> 实验分支 `exp/v1.8` 服务器验收版本，不自动进入主线。
+
+### 新增
+
+- 大模型原生 Tool Calling 与有界工具循环（`src/ai/tools/`，零 Koishi 依赖，支持 OpenAI 兼容与 Gemini，不支持 tools 时自动降级）：
+  - `web_search`：零额外 Key 多源降级搜索（DeepSeek Search → Bing 轻量检索 → DuckDuckGo Lite），由大模型结合群聊上下文自主提炼关键词与多轮追查；
+  - `read_webpage`：多级抗反爬网页阅读（GitHub / npm / B站 / Wikipedia 公开 API → Jina Reader 无头渲染 → DeepSeek Fetch → 直连提取），支持按 `focus` 段落筛选；遇反爬/登录墙返回 `blocked` 并引导模型改用搜索查站外讨论。
+- AI 自动群消息管控（`src/ai/moderation/`，支持全局与分群开启）：
+  - 规则粗筛先行、AI 语义/谐音补漏：规则已处理消息不二次送 AI，但统一记入监控；规则放过的消息在开启群内由 AI 结合违禁词、强关键词、白名单与近期上下文判断，调用 `no_action` / `warn_member` / `delete_message` / `mute_member`（时长硬上限裁剪）/ `propose_kick`；
+  - 踢人审批闭环：AI 永不直接踢人，发起 `#Kxxx` 审批单，支持群主/管理员/插件主人通过 `[approve]/[reject]` 命令或引用消息回复「同意/拒绝」，超时自动过期；
+  - 合并演练模式与影子模式：复用并扩展 `dryRun` 至分群覆盖与撤回动作，演练模式下仅判定并写入监控记录，不执行实际操作；
+  - 新增 `moderation.action` / `moderation.approval` SDK 事件供 `qqgm-monitor` 记录。
+
+### 兼容性
+
+- 所有新增配置项均有安全默认值（`enableAiModeration` 默认关闭，搜索工具零 Key 开箱即用），旧配置无需迁移。
+
 ## 1.7.7
 
 > 原 1.7.5 / 1.7.6 已从 npm 撤回并被 npm 永久占用，本版改用 1.7.7 发布，代码内容与服务器验收的 1.7.5 一致。
