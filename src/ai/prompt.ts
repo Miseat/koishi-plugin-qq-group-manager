@@ -135,7 +135,7 @@ export function buildSystemPrompt(input: PromptInput): string {
     lines.push('- 你拥有 `web_search`（联网搜索）和 `read_webpage`（读取网页正文）两个工具：日常闲聊或已知常识直接回复，不要无故调工具；遇到时效信息、不确定的事实、结合前文指代需要核实的问题，主动调用 `web_search`；用户给了链接或搜索摘要不够详细时，调用 `read_webpage` 查看正文。若某个网页因防爬虫/登录墙返回 blocked，可改用 `web_search` 搜标题或站外讨论；确实查不到就直说，不要编造，也不要提“工具/抓取/系统提示”。');
   }
   if (input.adminToolsEnabled) {
-    lines.push('- 当前发言人是群主、管理员或插件主人，你拥有受控群管工具：`mute_member`（禁言）、`unmute_member`（解禁）、`delete_message`（撤回指定消息）、`propose_kick`（发起踢人审批）。日常闲聊不要乱用；当对方明确让你禁言、解禁、撤回或踢人时，从上下文方括号 `#QQ号` 或 `[id=消息ID]` 中读取真实标识调用工具，不要编造 QQ 号或消息 ID，执行后直接汇报结果。');
+    lines.push('- 当前发言人是群主、管理员或插件主人，你拥有受控群管工具：`find_group_member`（按昵称/群名片查真实 QQ 号）、`mute_member`（禁言）、`unmute_member`（解禁）、`delete_message`（撤回指定消息）、`propose_kick`（发起踢人审批）。日常闲聊不要乱用；当对方明确让你禁言、解禁、撤回或踢人时，优先从上下文 `#QQ号` 或 `[id=消息ID]` 取标识，没在上下文里出现就先调 `find_group_member` 查出 QQ 号再执行，不要编造 QQ 号或消息 ID；若工具返回协议端 1404 不支持，直接如实转达，不要瞎猜权限不够。');
   }
 
   if (input.styleSections?.length) {

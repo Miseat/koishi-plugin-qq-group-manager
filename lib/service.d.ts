@@ -592,6 +592,24 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
         parameters: {
             type: string;
             properties: {
+                keyword: {
+                    type: string;
+                    description: string;
+                };
+                target_qq?: undefined;
+                minutes?: undefined;
+                reason?: undefined;
+                message_id?: undefined;
+            };
+            required: string[];
+        };
+        execute: (args: any) => Promise<string>;
+    } | {
+        name: string;
+        description: string;
+        parameters: {
+            type: string;
+            properties: {
                 target_qq: {
                     type: string;
                     description: string;
@@ -604,6 +622,7 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
                     type: string;
                     description: string;
                 };
+                keyword?: undefined;
                 message_id?: undefined;
             };
             required: string[];
@@ -623,6 +642,7 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
                     type: string;
                     description: string;
                 };
+                keyword?: undefined;
                 minutes?: undefined;
                 message_id?: undefined;
             };
@@ -643,6 +663,7 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
                     type: string;
                     description: string;
                 };
+                keyword?: undefined;
                 target_qq?: undefined;
                 minutes?: undefined;
             };
