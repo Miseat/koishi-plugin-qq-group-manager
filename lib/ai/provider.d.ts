@@ -6,9 +6,43 @@
  * - 带图片时如果服务端返回 4xx（多数是模型不支持图片），自动降级为纯文本重试一次；
  * - 输出统一清洗（去代码块 / 去前后空白），不在这里做长度截断。
  */
+export interface ToolSchema {
+    type: 'function';
+    function: {
+        name: string;
+        description: string;
+        parameters: Record<string, any>;
+    };
+}
+export interface ToolCall {
+    id: string;
+    name: string;
+    arguments: string;
+}
+export interface ChatMessage {
+    role: 'system' | 'user' | 'assistant' | 'tool';
+    content: string | null;
+    images?: string[];
+    tool_calls?: Array<{
+        id: string;
+        type: 'function';
+        function: {
+            name: string;
+            arguments: string;
+        };
+    }>;
+    tool_call_id?: string;
+    name?: string;
+}
 export interface ChatRequest {
     system: string;
     user: string;
+    /** 可选多轮消息历史；传入时优先使用 messages（system 仍作为系统提示词） */
+    messages?: ChatMessage[];
+    /** 可选工具声明（OpenAI function calling 格式，Gemini 自动转换） */
+    tools?: ToolSchema[];
+    /** 工具选择策略 */
+    toolChoice?: 'auto' | 'none' | 'required';
     images?: string[];
     temperature?: number;
     maxTokens?: number;
@@ -19,13 +53,17 @@ export interface ChatRequest {
 export interface ChatResult {
     ok: boolean;
     text?: string;
+    /** 模型返回的工具调用列表（非空时即使 text 为空也算 ok:true） */
+    toolCalls?: ToolCall[];
     error?: string;
     status?: number;
     /** 是否因为图片被拒而发生了降级重试 */
     degradedToText?: boolean;
+    /** 是否因为模型不支持 tools 而降级为普通对话 */
+    degradedFromTools?: boolean;
     /** 服务端 token 用量（OpenAI: usage；Gemini: usageMetadata） */
     usage?: any;
-    /** 停止原因：length 表示被 max_tokens / 上下文上限截断 */
+    /** 停止原因：length 表示被 max_tokens / 上下文上限截断；tool_calls 表示调用工具 */
     finishReason?: string;
 }
 export interface ProviderConfig {
@@ -42,6 +80,8 @@ export declare class ChatProvider {
     private logger?;
     /** 一旦确认当前模型不支持图片，后续直接跳过图片，避免每次都白跑一次 400 */
     private visionUnsupported;
+    /** 一旦确认当前模型不支持 tools/function calling，后续自动降级普通对话 */
+    private toolsUnsupported;
     /** 推理模型如果在小预算下被截断，记住一个更大的下限，后续不再重复踩坑 */
     private minMaxTokens;
     constructor(config: ProviderConfig, logger?: any);
@@ -49,6 +89,8 @@ export declare class ChatProvider {
     private get model();
     private get timeoutMs();
     chat(request: ChatRequest): Promise<ChatResult>;
+    private buildOpenAiMessages;
     private callOpenAi;
+    private buildGeminiContents;
     private callGemini;
 }

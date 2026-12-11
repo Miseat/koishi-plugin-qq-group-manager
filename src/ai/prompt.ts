@@ -130,7 +130,7 @@ export function buildSystemPrompt(input: PromptInput): string {
   }
   lines.push(`- 控制在 ${Math.max(20, input.maxReplyChars)} 个字以内，通常一两句话就够。`);
   if (input.webSearchEnabled) {
-    lines.push('- 系统会在需要时提供【联网搜索结果】或【用户要求查看的网页资料】；有就直接参考，没有就按已有知识回答，不要说自己“没法上网”或“被限制”。网页资料里没有的信息就说没看到，不要编造。');
+    lines.push('- 你拥有 `web_search`（联网搜索）和 `read_webpage`（读取网页正文）两个工具：日常闲聊或已知常识直接回复，不要无故调工具；遇到时效信息、不确定的事实、结合前文指代需要核实的问题，主动调用 `web_search`；用户给了链接或搜索摘要不够详细时，调用 `read_webpage` 查看正文。若某个网页因防爬虫/登录墙返回 blocked，可改用 `web_search` 搜标题或站外讨论；确实查不到就直说，不要编造，也不要提“工具/抓取/系统提示”。');
   }
 
   if (input.styleSections?.length) {

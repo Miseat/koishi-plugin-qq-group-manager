@@ -2,6 +2,25 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 1.8.0-1（实验预发布）
+
+> 实验分支 `exp/v1.8` 服务器验收版本，不自动进入主线。
+
+### 新增
+
+- 大模型原生 Tool Calling 与有界工具循环（`src/ai/tools/`，零 Koishi 依赖，支持 OpenAI 兼容与 Gemini，不支持 tools 时自动降级）：
+  - `web_search`：零额外 Key 多源降级搜索（DeepSeek Search → Bing 轻量检索 → DuckDuckGo Lite），由大模型结合群聊上下文自主提炼关键词与多轮追查；
+  - `read_webpage`：多级抗反爬网页阅读（GitHub / npm / B站 / Wikipedia 公开 API → Jina Reader 无头渲染 → DeepSeek Fetch → 直连提取），支持按 `focus` 段落筛选；遇反爬/登录墙返回 `blocked` 并引导模型改用搜索查站外讨论。
+- AI 自动群消息管控（`src/ai/moderation/`，支持全局与分群开启）：
+  - 规则粗筛先行、AI 语义/谐音补漏：规则已处理消息不二次送 AI，但统一记入监控；规则放过的消息在开启群内由 AI 结合违禁词、强关键词、白名单与近期上下文判断，调用 `no_action` / `warn_member` / `delete_message` / `mute_member`（时长硬上限裁剪）/ `propose_kick`；
+  - 踢人审批闭环：AI 永不直接踢人，发起 `#Kxxx` 审批单，支持群主/管理员/插件主人通过 `[approve]/[reject]` 命令或引用消息回复「同意/拒绝」，超时自动过期；
+  - 合并演练模式与影子模式：复用并扩展 `dryRun` 至分群覆盖与撤回动作，演练模式下仅判定并写入监控记录，不执行实际操作；
+  - 新增 `moderation.action` / `moderation.approval` SDK 事件供 `qqgm-monitor` 记录。
+
+### 兼容性
+
+- 所有新增配置项均有安全默认值（`enableAiModeration` 默认关闭，搜索工具零 Key 开箱即用），旧配置无需迁移。
+
 ## 1.7.7
 
 > 原 1.7.5 / 1.7.6 已从 npm 撤回并被 npm 永久占用，本版改用 1.7.7 发布，代码内容与服务器验收的 1.7.5 一致。

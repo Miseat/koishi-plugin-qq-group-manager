@@ -454,17 +454,32 @@ test('空闲话题带风格段并返回清洗后的文本', async () => {
   assert.match(provider.calls[0].system, /STYLE_SECTION/);
 });
 
-test('联网搜索：结果注入到当前消息之前', async () => {
+test('联网搜索：模型自主调用 web_search 工具后回答', async () => {
   const config = makeConfig({
     aiMessageThreshold: 99,
     aiWebSearchEnabled: true,
     aiWebSearchMode: 'auto',
     aiWebSearchMaxResults: 3,
+    aiBaseUrl: 'https://api.deepseek.com',
   });
-  const provider = makeProvider('据测试站点，今天有新闻');
+  const providerCalls = [];
+  const provider = {
+    calls: providerCalls,
+    async chat(req) {
+      providerCalls.push(req);
+      if (providerCalls.length === 1) {
+        return {
+          ok: true,
+          text: '',
+          toolCalls: [{ id: 'tc1', name: 'web_search', arguments: JSON.stringify({ query: '今天的新闻' }) }],
+        };
+      }
+      return { ok: true, text: '据测试站点，今天有新闻' };
+    },
+  };
   const calls = [];
   const fetchImpl = async (url, init) => {
-    calls.push({ url, body: JSON.parse(init.body) });
+    calls.push({ url, body: init?.body ? JSON.parse(init.body) : null });
     return {
       ok: true,
       status: 200,
@@ -483,24 +498,40 @@ test('联网搜索：结果注入到当前消息之前', async () => {
   await engine.handle(mentionSession('搜一下今天的新闻'));
   assert.equal(calls.length, 1);
   assert.match(calls[0].url, /\/v1\/tools\/search$/);
-  assert.match(provider.calls[0].user, /【联网搜索结果】/);
-  assert.match(provider.calls[0].user, /测试标题/);
-  assert.match(provider.calls[0].user, /\[1\]/);
+  assert.equal(providerCalls.length, 2);
+  const toolMsg = providerCalls[1].messages.find((m) => m.role === 'tool');
+  assert.ok(toolMsg);
+  assert.match(toolMsg.content, /测试标题/);
 });
 
-test('搜索 API 不支持时回退普通回复', async () => {
+test('搜索源失败时把错误返给模型，模型优雅回退回答', async () => {
   const config = makeConfig({ aiMessageThreshold: 99, aiWebSearchEnabled: true });
-  const provider = makeProvider('正常回复');
+  const providerCalls = [];
+  const provider = {
+    calls: providerCalls,
+    async chat(req) {
+      providerCalls.push(req);
+      if (providerCalls.length === 1) {
+        return {
+          ok: true,
+          text: '',
+          toolCalls: [{ id: 'tc1', name: 'web_search', arguments: JSON.stringify({ query: '今天的新闻' }) }],
+        };
+      }
+      return { ok: true, text: '暂时没查到最新消息' };
+    },
+  };
   let called = 0;
   const fetchImpl = async () => {
     called += 1;
-    return { ok: false, status: 404, json: async () => ({}) };
+    return { ok: false, status: 404, text: async () => '', json: async () => ({}) };
   };
-  const engine = new AiEngine(makeHost(config), { provider, fetchImpl });
+  const host = makeHost(config);
+  const engine = new AiEngine(host, { provider, fetchImpl });
   await engine.handle(mentionSession('查一下今天的新闻'));
-  assert.equal(called, 1);
-  assert.equal(provider.calls.length, 1);
-  assert.doesNotMatch(provider.calls[0].user, /【联网搜索结果】/);
+  assert.ok(called >= 1);
+  assert.equal(providerCalls.length, 2);
+  assert.match(host.sent[0].text, /暂时没查到/);
 });
 
 test('普通聊天不触发搜索', async () => {
@@ -515,11 +546,19 @@ test('普通聊天不触发搜索', async () => {
   assert.equal(called, 0);
 });
 
-test('模型说不知道时补一次搜索并重写', async () => {
+test('模型不支持 tools 降级且说不知道时，走兜底补搜并重写', async () => {
   const config = makeConfig({ aiMessageThreshold: 99, aiWebSearchEnabled: true });
-  const provider = makeProvider(() => (
-    provider.calls.length === 1 ? '这个我记不清了' : '查到了，白面具是带土。'
-  ));
+  const providerCalls = [];
+  const provider = {
+    calls: providerCalls,
+    async chat(req) {
+      providerCalls.push(req);
+      if (providerCalls.length === 1) {
+        return { ok: true, text: '这个我记不清了', degradedFromTools: true };
+      }
+      return { ok: true, text: '查到了，白面具是带土。' };
+    },
+  };
   let fetched = 0;
   const fetchImpl = async () => {
     fetched += 1;
@@ -541,7 +580,7 @@ test('模型说不知道时补一次搜索并重写', async () => {
   const engine = new AiEngine(host, { provider, fetchImpl });
   await engine.handle(mentionSession('白面具'));
   assert.equal(fetched, 1);
-  assert.equal(provider.calls.length, 2);
+  assert.equal(providerCalls.length, 2);
   assert.match(host.sent[0].text, /查到了/);
   assert.doesNotMatch(host.sent[0].text, /记不清/);
 });

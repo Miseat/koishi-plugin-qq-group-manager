@@ -120,6 +120,8 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
      * 有人入群 → 比对黑名单，命中则踢出并提示。
      */
     handleMemberAdded(session: any): Promise<void>;
+    kickApprovals: KickApprovalStore;
+    aiModerationCooldown: Map<any, any>;
     ai: AiEngine;
     sdk: import("./ai/sdk").QqgmSdkFacade;
     events: import("./ai/sdk").QqgmEventBus;
@@ -382,6 +384,9 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
     hasCardMessage(session: any): any;
     hasForwardMessage(session: any): any;
     normalizeGuildId(guildId: any): any;
+    isDryRun(session: any): any;
+    emitModerationAction(payload: any): void;
+    emitModerationApproval(payload: any): void;
     resolveModerationPolicy(session: any): {
         bannedWords: any;
         strongKeywords: any;
@@ -397,6 +402,11 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
         enableAutoKick: any;
         autoKickThreshold: any;
         violationWindowMinutes: any;
+        dryRun: any;
+        aiModerationEnabled: any;
+        aiModerationMode: string;
+        aiModerationMaxMuteMinutes: number;
+        aiModerationAllowKickPropose: any;
     };
     normalizeBannedWordEntry(entry: any): {
         keyword: string;
@@ -492,7 +502,7 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
         };
         strong?: undefined;
     }>;
-    deleteMessage(session: any): Promise<boolean>;
+    deleteMessage(session: any, policy: any): Promise<boolean>;
     shouldExemptViolationPunish(session: any): Promise<boolean>;
     recordViolation(session: any, policy: any): number;
     clearViolationRecord(session: any): void;
@@ -572,6 +582,12 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
      */
     handleBanCommand(session: any): Promise<boolean>;
     handleGroupModeration(session: any): Promise<void>;
+    /** 清理过期踢人审批单并上报监控 */
+    flushExpiredKickApprovals(): void;
+    /** 处理管理员/群主/插件主人的踢人审批（支持 `[approve]/[reject] #K101` 或引用审批消息回复“同意/拒绝”）。 */
+    handleKickApprovalMessage(session: any): Promise<boolean>;
+    /** 规则粗筛未命中时的 AI 语义/谐音补漏管控。返回 true 表示已处置，不再走复读/闲聊。 */
+    handleAiModeration(session: any, policy: any): Promise<boolean>;
     /**
      * 待审入群申请的落盘文件路径。
      * 与 Memory.md 同目录（ctx.baseDir），可用 Koishi 控制台「探索器 Explorer」直接查看。
@@ -683,4 +699,5 @@ export function paginateMemoryList(blocks: string[], rawPage?: string | number, 
     }>;
 };
 import koishi_1 = require("koishi");
+import { KickApprovalStore } from "./ai/moderation/approval";
 import { AiEngine } from "./ai/engine";

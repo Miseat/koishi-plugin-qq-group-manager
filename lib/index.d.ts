@@ -37,6 +37,11 @@ export declare const Config: Schema<Schemastery.ObjectS<{
         autoKickEnabled: Schema<boolean, boolean>;
         autoKickThreshold: Schema<number, number>;
         autoViolationWindowMinutes: Schema<number, number>;
+        dryRun: Schema<boolean, boolean>;
+        aiModerationEnabled: Schema<boolean, boolean>;
+        aiModerationMode: Schema<"all" | "hybrid", "all" | "hybrid">;
+        aiModerationMaxMuteMinutes: Schema<number, number>;
+        aiModerationAllowKickPropose: Schema<boolean, boolean>;
         enableJoinRequestReview: Schema<boolean, boolean>;
         blacklistEnabled: Schema<boolean, boolean>;
         enableAiReply: Schema<boolean, boolean>;
@@ -62,6 +67,11 @@ export declare const Config: Schema<Schemastery.ObjectS<{
         autoKickEnabled: Schema<boolean, boolean>;
         autoKickThreshold: Schema<number, number>;
         autoViolationWindowMinutes: Schema<number, number>;
+        dryRun: Schema<boolean, boolean>;
+        aiModerationEnabled: Schema<boolean, boolean>;
+        aiModerationMode: Schema<"all" | "hybrid", "all" | "hybrid">;
+        aiModerationMaxMuteMinutes: Schema<number, number>;
+        aiModerationAllowKickPropose: Schema<boolean, boolean>;
         enableJoinRequestReview: Schema<boolean, boolean>;
         blacklistEnabled: Schema<boolean, boolean>;
         enableAiReply: Schema<boolean, boolean>;
@@ -78,6 +88,12 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     enableAutoKick: Schema<boolean, boolean>;
     autoKickViolationThreshold: Schema<number, number>;
     autoViolationWindowMinutes: Schema<number, number>;
+    enableAiModeration: Schema<boolean, boolean>;
+    aiModerationMode: Schema<"all" | "hybrid", "all" | "hybrid">;
+    aiModerationMaxMuteMinutes: Schema<number, number>;
+    aiModerationAllowKickPropose: Schema<boolean, boolean>;
+    aiModerationApprovalTtlMinutes: Schema<number, number>;
+    aiModerationUserCooldownSeconds: Schema<number, number>;
 }> | Schemastery.ObjectS<{
     enableMemory: Schema<boolean, boolean>;
     memoryBackend: Schema<"md" | "sqlite", "md" | "sqlite">;
@@ -250,6 +266,11 @@ export declare const Config: Schema<Schemastery.ObjectS<{
         autoKickEnabled: Schema<boolean, boolean>;
         autoKickThreshold: Schema<number, number>;
         autoViolationWindowMinutes: Schema<number, number>;
+        dryRun: Schema<boolean, boolean>;
+        aiModerationEnabled: Schema<boolean, boolean>;
+        aiModerationMode: Schema<"all" | "hybrid", "all" | "hybrid">;
+        aiModerationMaxMuteMinutes: Schema<number, number>;
+        aiModerationAllowKickPropose: Schema<boolean, boolean>;
         enableJoinRequestReview: Schema<boolean, boolean>;
         blacklistEnabled: Schema<boolean, boolean>;
         enableAiReply: Schema<boolean, boolean>;
@@ -266,6 +287,12 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     enableAutoKick: boolean;
     autoKickViolationThreshold: number;
     autoViolationWindowMinutes: number;
+    enableAiModeration: boolean;
+    aiModerationMode: "all" | "hybrid";
+    aiModerationMaxMuteMinutes: number;
+    aiModerationAllowKickPropose: boolean;
+    aiModerationApprovalTtlMinutes: number;
+    aiModerationUserCooldownSeconds: number;
 } & {
     enableMemory: boolean;
     memoryBackend: "md" | "sqlite";
