@@ -44,9 +44,14 @@ export interface AiModerationDecision {
     dryRun: boolean;
     error?: string;
 }
+/**
+ * 规则粗筛未命中后的轻量入审判定：
+ * 不做关键词字典拦截——仅过滤空消息与纯无意义短语气词，
+ * 其余消息一律交由大模型结合语境与违禁词/白名单语义自行判断。
+ */
 export declare function shouldScreenWithAi(params: {
     text: string;
-    mode: AiModerationMode;
+    mode?: AiModerationMode;
     hasRulePartialHit?: boolean;
     whitelistBypassed?: boolean;
     hasLinkOrCard?: boolean;

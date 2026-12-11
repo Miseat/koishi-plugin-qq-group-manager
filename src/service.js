@@ -2510,7 +2510,7 @@ class QQGroupManagerService extends koishi_1.Service {
             violationWindowMinutes: this.config.autoViolationWindowMinutes,
             dryRun: Boolean(this.config.dryRun),
             aiModerationEnabled: Boolean(this.config.enableAiModeration),
-            aiModerationMode: String(this.config.aiModerationMode || 'hybrid'),
+            aiModerationMode: String(this.config.aiModerationMode || 'all'),
             aiModerationMaxMuteMinutes: Number(this.config.aiModerationMaxMuteMinutes ?? 60),
             aiModerationAllowKickPropose: this.config.aiModerationAllowKickPropose !== false,
         } : {
@@ -2534,7 +2534,7 @@ class QQGroupManagerService extends koishi_1.Service {
             aiModerationEnabled: typeof rule.aiModerationEnabled === 'boolean'
                 ? rule.aiModerationEnabled
                 : Boolean(this.config.enableAiModeration),
-            aiModerationMode: String(rule.aiModerationMode || this.config.aiModerationMode || 'hybrid'),
+            aiModerationMode: String(rule.aiModerationMode || this.config.aiModerationMode || 'all'),
             aiModerationMaxMuteMinutes: Number(rule.aiModerationMaxMuteMinutes ?? this.config.aiModerationMaxMuteMinutes ?? 60),
             aiModerationAllowKickPropose: typeof rule.aiModerationAllowKickPropose === 'boolean'
                 ? rule.aiModerationAllowKickPropose
@@ -4021,7 +4021,7 @@ class QQGroupManagerService extends koishi_1.Service {
                 allowDelete: policy.autoDeleteViolation !== false,
                 allowKickPropose: policy.aiModerationAllowKickPropose !== false,
                 dryRun: Boolean(policy.dryRun),
-                model: this.config.aiModel,
+                model: String(this.config.aiModerationModel || '').trim() || this.config.aiModel,
                 traceId,
             },
         );

@@ -89,6 +89,7 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     autoKickViolationThreshold: Schema<number, number>;
     autoViolationWindowMinutes: Schema<number, number>;
     enableAiModeration: Schema<boolean, boolean>;
+    aiModerationModel: Schema<string, string>;
     aiModerationMode: Schema<"all" | "hybrid", "all" | "hybrid">;
     aiModerationMaxMuteMinutes: Schema<number, number>;
     aiModerationAllowKickPropose: Schema<boolean, boolean>;
@@ -288,6 +289,7 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     autoKickViolationThreshold: number;
     autoViolationWindowMinutes: number;
     enableAiModeration: boolean;
+    aiModerationModel: string;
     aiModerationMode: "all" | "hybrid";
     aiModerationMaxMuteMinutes: number;
     aiModerationAllowKickPropose: boolean;

@@ -2,6 +2,30 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 1.8.0
+
+### 新增
+
+- **AI 自动群消息管控（`src/ai/moderation/`）**：
+  - 双层风控架构：第一层规则粗筛秒杀明显字面违规，第二层由大模型结合上下文、违禁词/强关键词与白名单直接做**语境与语义审查 + Tool Calling**（不再依赖前置关键词字典门控）；
+  - 受控工具集：`no_action` / `warn_member` / `delete_message` / `mute_member`（硬上限裁剪）/ `propose_kick`；
+  - 踢人审批闭环：AI 永不直接踢人，发起 `#Kxxx` 审批单，支持群主/管理员/插件主人通过 `[approve]/[reject]` 或引用消息回复「同意/拒绝」确认，超时自动过期；
+  - 支持全局与分群开关、`aiModerationModel` 独立管控模型、同用户冷却以及全局/分群 `dryRun` 演练模式；
+  - 新增 `moderation.action` / `moderation.approval` SDK 事件供 `qqgm-monitor` 与 `qqgm-webui` 持久化展示。
+- **大模型原生 Tool Calling 与有界工具循环（`src/ai/tools/`）**：
+  - `web_search`：零额外 Key 多源降级搜索（DeepSeek Search → Bing → DuckDuckGo Lite）；
+  - `read_webpage`：通用抗反爬网页读取（公开 API + 现代浏览器头与 `Set-Cookie` 握手重试 + OG/JSON-LD 提取 + 短超时渲染兜底，遇登录墙返回 `blocked` 引导模型改用搜索自救）；
+  - 群聊管理员受控群管工具：群主/管理员/插件主人对话自动挂载 `find_group_member`、`mute_member`、`unmute_member`、`delete_message`、`propose_kick`（普通成员绝不挂载）。
+- **跨协议群管兼容层（`src/core/guild-actions.ts`）**：禁言、解禁、踢人、撤回与群成员查询按 `Satori → OneBot 11 → raw action` 自动降级并缓存命中通道，遇 `1404` 自动切换。
+
+### 兼容性
+
+- 所有新增配置项均有安全默认值（`enableAiModeration` 默认关闭，搜索工具零 Key 开箱即用），旧配置（含 `aiModerationMode: hybrid`）完全兼容，无需迁移。
+
+### 测试
+
+- 新增 AI 管控、工具循环、多源搜索、网页读取与跨协议群管兼容层单测，全量 283 项测试通过。
+
 ## 1.8.0-3（实验预发布）
 
 > 实验分支 `exp/v1.8` 第三次服务器验收版本。
