@@ -932,8 +932,21 @@ class QQGroupManagerService extends koishi_1.Service {
     /** 启动完成后主动探测一次统一库，并把词库同步进去。 */
     initDatabase() {
         const db = this.getQqgmDb();
-        if (db)
+        if (db) {
             this._logger.info('[db] 已连接 qqgm-sqlite 统一数据库');
+            const missing = [];
+            if (typeof db.memory?.supersedeSimilar !== 'function') missing.push('memory.supersedeSimilar');
+            if (typeof db.memory?.listReflections !== 'function') missing.push('memory.listReflections');
+            if (typeof db.memory?.rejectReflection !== 'function') missing.push('memory.rejectReflection');
+            if (typeof db.memory?.restoreReflection !== 'function') missing.push('memory.restoreReflection');
+            if (typeof db.agent?.recordMessage !== 'function') missing.push('agent.recordMessage');
+            if (missing.length) {
+                this._logger.warn(
+                    `[db] 检测到 qqgm-sqlite 版本过旧，缺少 Agent v2.0 必需接口 (${missing.join(', ')})，`
+                    + '反思记忆撤销/恢复与混合记忆更新将降级；请升级 @nestim/koishi-plugin-qqgm-sqlite >= 1.2.0',
+                );
+            }
+        }
     }
     /** 运行时探测 qqgm-sqlite；只有 databaseBackend=qqgm-sqlite 且服务存在时才返回。 */
     getQqgmDb() {

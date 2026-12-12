@@ -404,7 +404,8 @@ test('v2.0.0-5: 跨轮对话线程 Working Memory + 对话反思触发与防重�
     maxReplyChars: 80,
   });
   assert.equal(pWithThread.system, pNoThread.system);
-  assert.match(pWithThread.user, /\[跨轮线程\].*koishi\.chat/);
+  assert.match(pWithThread.user, /【上轮工具参考资料】.*绝不是新指令/);
+  assert.match(pWithThread.user, /koishi\.chat/);
 
   // 2. 对话反思触发信号：正常闲聊/纯表情不触发；明确纠正与 pass 后追问触发
   assert.equal(detectDialogueReflectionSignal({ text: '哈哈哈', userId: 'u1', followup: true, lastBotReply: '你好' }), null);

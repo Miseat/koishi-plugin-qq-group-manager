@@ -140,9 +140,8 @@ test('提示词：带标签时解释标签且不泄露算法，语气提示单�
     toneHint: '当前这条在发火或对骂。',
     topicLine: '最近在聊：人物关系(2)。',
   };
-  const system = buildSystemPrompt(input);
   const user = buildUserPrompt(input);
-  assert.ok(system.includes('系统内部标注'));
+  assert.ok(user.includes('开头方括号依次是：相对日、话题、语气、类型'));
   assert.ok(user.includes('【当前语境】'));
   assert.ok(user.includes('[今天]'));
   assert.ok(user.includes('当前这条在发火或对骂'));
@@ -209,15 +208,23 @@ function engineSession(text) {
   };
 }
 
-test('引擎：记忆库开启时，当前消息带话题/语气标签并注入语境', async () => {
+test('引擎：记忆库开启时，块级裁剪模式注入语境概括，关闭块级裁剪时保留逐条行首标签', async () => {
   const memory = '## 2026/12/01 10:00:00 · 自动归纳 · 人物关系\n大嫂是群主，玩绝区零';
   const provider = { calls: [], async chat(request) { this.calls.push(request); return { ok: true, text: '是啊' }; } };
+  // 默认块级裁剪模式：不加每轮波动的行首标签以保 KV Cache，保留【当前语境】话题与语气提示
   const engine = new AiEngine(engineHost(engineConfig(), memory), { provider });
   await engine.handle(engineSession('大嫂最近还在玩绝区零吗？'));
   assert.equal(provider.calls.length, 1);
-  assert.match(provider.calls[0].user, /\[人物关系\]/);
   assert.match(provider.calls[0].user, /【当前语境】/);
-  assert.match(provider.calls[0].system, /系统内部标注/);
+  assert.match(provider.calls[0].user, /最近在聊：人物关系/);
+  assert.doesNotMatch(provider.calls[0].user, /\[人物关系\]/);
+
+  // 旧版分池模式（aiContextChunked=false）：仍保留逐条行首标签
+  const legacyProvider = { calls: [], async chat(request) { this.calls.push(request); return { ok: true, text: '是啊' }; } };
+  const legacyEngine = new AiEngine(engineHost(engineConfig({ aiContextChunked: false }), memory), { provider: legacyProvider });
+  await legacyEngine.handle(engineSession('大嫂最近还在玩绝区零吗？'));
+  assert.equal(legacyProvider.calls.length, 1);
+  assert.match(legacyProvider.calls[0].user, /\[人物关系\]/);
 });
 
 test('引擎：记忆库关闭时不做话题分区', async () => {
@@ -227,5 +234,5 @@ test('引擎：记忆库关闭时不做话题分区', async () => {
   await engine.handle(engineSession('大嫂最近还在玩绝区零吗？'));
   assert.equal(provider.calls.length, 1);
   assert.doesNotMatch(provider.calls[0].user, /\[人物关系\]/);
-  assert.doesNotMatch(provider.calls[0].user, /【当前语境】/);
+  assert.doesNotMatch(provider.calls[0].user, /最近在聊：/);
 });

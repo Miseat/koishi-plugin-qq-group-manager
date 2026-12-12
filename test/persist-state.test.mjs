@@ -92,10 +92,11 @@ test('重启后恢复上下文、计数、伪随机加成与未归纳消息桶',
       await engine1.handle(message(clock + i, `第${i}条`));
     }
     const st = engine1.state.peek(`onebot:${GROUP}`);
-    assert.equal(st.records.length, 6);
+    // 双水位块级裁剪（high=6, low=4）：第 7 条时一次性裁出 3 条，第 8 条入队后保留 5 条
+    assert.equal(st.records.length, 5);
     assert.equal(st.counter, 8);
-    assert.equal(engine1.learnStore.entries().length, 1, '被挤出的 2 条应进入待归纳桶');
-    assert.equal(engine1.learnStore.entries()[0].bucket.records.length, 2);
+    assert.equal(engine1.learnStore.entries().length, 1, '被挤出的 3 条应进入待归纳桶');
+    assert.equal(engine1.learnStore.entries()[0].bucket.records.length, 3);
 
     st.randomBoost = 0.42;
     st.lastAttemptAt = clock - 1000;
@@ -116,7 +117,7 @@ test('重启后恢复上下文、计数、伪随机加成与未归纳消息桶',
   try {
     const st = engine2.state.peek(`onebot:${GROUP}`);
     assert.ok(st, '应恢复会话状态');
-    assert.equal(st.records.length, 6);
+    assert.equal(st.records.length, 5);
     assert.equal(st.counter, 8);
     assert.equal(st.randomBoost, 0.42);
     assert.equal(st.lastAttemptAt, clock - 1000);
@@ -124,7 +125,7 @@ test('重启后恢复上下文、计数、伪随机加成与未归纳消息桶',
 
     const buckets = engine2.learnStore.entries();
     assert.equal(buckets.length, 1);
-    assert.equal(buckets[0].bucket.records.length, 2, '未归纳的消息不能丢');
+    assert.equal(buckets[0].bucket.records.length, 3, '未归纳的消息不能丢');
     assert.ok(logs.some((line) => line.includes('[ai-state] 已恢复')));
 
     // 重启不触发模型调用
@@ -167,7 +168,7 @@ test('超过 6 小时的旧上下文不恢复，但未归纳桶保留', async ()
   try {
     const st = engine2.state.peek(`onebot:${GROUP}`);
     assert.equal(st, undefined, '过期上下文应丢弃');
-    assert.equal(engine2.learnStore.entries()[0].bucket.records.length, 2, '待归纳消息仍保留');
+    assert.equal(engine2.learnStore.entries()[0].bucket.records.length, 3, '待归纳消息仍保留');
   } finally {
     engine2.dispose();
     rmSync(dir, { recursive: true, force: true });

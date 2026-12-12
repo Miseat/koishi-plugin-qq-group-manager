@@ -221,6 +221,10 @@ export declare class AiEngine {
      */
     private sendCooldownNotice;
     handle(session: any): Promise<void>;
+    /** 清洗外部文本，移除控制符与换行，防止跨轮工作记忆带入提示词注入 */
+    private sanitizeThreadField;
+    /** 从外部不可信工具（web_search / read_webpage）中仅提取结构化字段（query / title / url），绝不直接截取网页正文 */
+    private extractStructuredToolSummary;
     /** 提炼本轮工具结论/链接与未完事项写入跨轮对话线程（放 user 尾部，不破坏前缀缓存） */
     private recordWorkingThread;
     /** 对话纠错/误跳过追问异步反思：带限流、source=reflection 隔离与防重写护栏 */

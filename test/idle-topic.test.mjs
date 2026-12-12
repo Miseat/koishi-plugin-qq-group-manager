@@ -83,12 +83,12 @@ test('主动话题带当前时间/季节、最近上下文和相关记忆', asyn
     const text = await engine.idleTopic(GROUP);
     assert.equal(text, '绝区零新角色你们抽吗');
     assert.ok(captured, '应调用模型');
-    assert.ok(captured.system.includes('2026年1月15日'), '应带日期');
-    assert.ok(captured.system.includes('（冬）'), '应带季节');
-    assert.ok(captured.system.includes('大嫂在玩绝区零，抽谁好'), '应带最近上下文');
-    assert.ok(captured.system.includes('大嫂在玩绝区零'), '应带相关记忆');
-    assert.ok(captured.system.includes('不要提与现在时间、季节不符'), '应有季节约束');
-    assert.equal(captured.user, '现在发一条主动话题。');
+    assert.ok(captured.user.includes('2026年1月15日'), '应带日期');
+    assert.ok(captured.user.includes('（冬）'), '应带季节');
+    assert.ok(captured.user.includes('大嫂在玩绝区零，抽谁好'), '应带最近上下文');
+    assert.ok(captured.user.includes('大嫂在玩绝区零'), '应带相关记忆');
+    assert.ok(captured.user.includes('不要提与现在时间、季节不符'), '应有季节约束');
+    assert.ok(!captured.system.includes('2026年1月15日'), 'system 应保持静态以复用前缀缓存');
   } finally {
     engine.dispose();
   }
@@ -109,8 +109,8 @@ test('没有上下文时主动话题不崩，并给出日期', async () => {
   try {
     const text = await engine.idleTopic(GROUP);
     assert.ok(text);
-    assert.ok(captured.system.includes('2026年1月15日'));
-    assert.ok(!captured.system.includes('【最近聊天】'));
+    assert.ok(captured.user.includes('2026年1月15日'));
+    assert.ok(!captured.user.includes('【最近聊天】'));
   } finally {
     engine.dispose();
   }
