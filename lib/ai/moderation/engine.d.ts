@@ -22,6 +22,8 @@ export interface AiModerationInput {
     whitelistKeywords: string[];
     recentContext: string[];
     recentViolationCount: number;
+    /** 由结果回灌生成的衰减风险摘要（只认 upheld，防确认偏差） */
+    userRiskSummary?: string;
     /** 规则粗筛产生的低分疑似提示（如未达阈值但有部分命中，或因白名单放行） */
     ruleHint?: string;
     maxMuteMinutes: number;

@@ -16,6 +16,7 @@ import { ChatProvider } from './provider';
 import { RenderedImage, RenderedQuote } from '../core/text';
 import { AiHookRegistry } from './hooks';
 import { runToolLoop } from './tools/loop';
+import { GroupBudgetGuard } from './agent/budget-guard';
 export interface AiHost {
     config: any;
     logger: any;
@@ -83,6 +84,8 @@ export declare class AiEngine {
     /** 状态持久化：退出/定时把上下文与待归纳桶写到 data/qqgm-ai-state.json */
     private persistEnabled;
     private persistTimer;
+    /** 按群日预算硬上限守护 */
+    readonly budgetGuard: GroupBudgetGuard;
     constructor(host: AiHost, deps?: AiDeps);
     /** 持久化文件路径（Koishi 数据目录下） */
     private stateFilePath;
@@ -129,6 +132,8 @@ export declare class AiEngine {
     private isCommandLike;
     /** 记录一条群消息；返回落库后的记录（指令类返回 null） */
     record(session: any): Promise<ChatRecord | null>;
+    /** 非阻塞落库群历史消息与更新话题生命周期状态机，并将稳定 seq 与 topicId 回绑到 record */
+    private persistMessageAndTopic;
     /** 追加一条系统注记（复读等），不进计数、不触发 */
     note(text: string, groupKey?: string, session?: any): void;
     /** 机器人自己发出的消息：写回上下文，解决"说完就忘" */

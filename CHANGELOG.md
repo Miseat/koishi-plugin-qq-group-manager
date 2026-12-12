@@ -2,6 +2,36 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 2.0.0-4（实验预发布）
+
+### 新增
+
+- **受限自主 Agent 闭环（感知 → 记忆 → 决策 → 行动 → 反思 → 写回）**：
+  - 决策/结果/策略持久化与零依赖降级存储（`src/ai/agent/builtin-store.ts`）：未装 `qqgm-sqlite` 时自动落盘 `data/qqgm-agent-store.json`；
+  - 衰减风险回灌（`src/ai/agent/risk-feedback.ts`）：30 天半衰期、1.5x 上限，仅认 `upheld`/`executed`，`revoked`/`rejected` 不增风险并触发误判警示；
+  - 可回滚操作与手动撤回（`src/ai/agent/rollback.ts`）：新增 `[undo]` / `[recall]` 指令及 SDK `rollbackDecision` / `recallMessage`；
+  - 异步误判反思（`src/ai/agent/reflection.ts`）：撤销后限流异步提炼经验写回记忆库；
+  - 防“嘴上执行”护栏（`src/ai/agent/action-guard.ts`）：拦截未调群管工具却声称已撤回/禁言的回复并自动补救。
+- **Agentic Memory & 历史/话题闭环（`src/ai/tools/agent-memory.ts`）**：
+  - 挂载 `search_memory`、`search_history`、`get_user_risk_summary` 只读工具，由模型自主决策按需检索；
+  - 常驻记忆瘦身为高价值薄底色（群规/误判反思/置顶），新增 `aiAgenticMemoryEnabled` 开关。
+- **意图路由 Trace & 按群日预算硬上限（`src/ai/agent/intent-router.ts`、`src/ai/agent/budget-guard.ts`）**：
+  - 输出结构化 `[agent-intent]` 日志；新增 `aiDailyGroupTokenLimit` 超额自动降级为无工具单轮与纯规则模式。
+- **双水位块级裁剪 + 稳定 `seq` + Cache 友好前缀（`src/ai/state.ts`、`src/ai/prompt.ts`）**：
+  - 新增 `aiContextChunked`（默认开启）：未达高水位不裁头以吃满 KV Cache，满载按话题/时间断点整块裁出并附 `source_seqs` 溯源写入记忆；
+  - 重排 `system` 静/动态段顺序，支持剥离 `<!--qqgm:dynamic-->` 到 `user` 语境块。
+- **54 条脱敏离线评测基准（`eval/cases.json`、`eval/run-eval.mjs`）**：通过率 54/54（100%）。
+
+### 修复
+
+- 修复管理员对话 `delete_message` 展开 `Session` 丢失原型 getter `bot` 的问题；
+- 修复引用消息渲染缺失原消息 `[id=...]` 导致误撤管理员本条消息的问题；
+- 修复 AI 审核冷却期内新消息被直接跳过的问题，改为最长 8s 攒批送审。
+
+### 兼容性
+
+- 保持 SDK `version = '1.0.0'` 向后兼容；实验分支 `exp/v2.0`，可按 tag `v2.0.0-4` 回滚。
+
 ## 1.8.0
 
 ### 新增

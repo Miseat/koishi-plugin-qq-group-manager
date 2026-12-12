@@ -102,3 +102,23 @@ test('外部风格段插在规则之后、pass 规则之前', () => {
   assert.ok(system.indexOf('STYLE_MARKER') < system.indexOf('<pass/>'), 'pass 规则应在风格段之后');
   assert.match(system, /与上面的规则冲突时，以上面的规则为准/);
 });
+
+test('Cache 友好：含 <!--qqgm:dynamic--> 的动态追加风格/黑话移入 user，system 静态前缀保持字节级一致', () => {
+  const base = {
+    selfName: '小助手',
+    persona: '测试人设',
+    groupId: '10001',
+    records: [],
+    current: { id: 'm1', userId: 'u1', name: '小明', role: 'member', text: '测试', images: [], mentions: [], atBot: true, self: false, at: Date.now() },
+    mention: true,
+    followup: false,
+    allowPass: false,
+    memories: [],
+    maxReplyChars: 80,
+  };
+  const r1 = buildReplyPrompt({ ...base, styleSections: ['STATIC_PRIMARY'] });
+  const r2 = buildReplyPrompt({ ...base, styleSections: ['STATIC_PRIMARY\n<!--qqgm:dynamic-->\nDYNAMIC_EXTRA_SLANG'] });
+  assert.equal(r1.system, r2.system, '动态追加风格不应改变 system prompt 静态前缀');
+  assert.doesNotMatch(r2.system, /DYNAMIC_EXTRA_SLANG/);
+  assert.match(r2.user, /DYNAMIC_EXTRA_SLANG/);
+});

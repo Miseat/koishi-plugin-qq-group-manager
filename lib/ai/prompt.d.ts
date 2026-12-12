@@ -29,6 +29,8 @@ export interface PromptInput {
     webSearchEnabled?: boolean;
     /** 当前发言人具备管理员/群主/主人权限时，启用对话群管工具 */
     adminToolsEnabled?: boolean;
+    /** 是否启用 Agentic Memory 自主检索工具（search_memory / search_history / get_user_risk_summary） */
+    agenticMemoryEnabled?: boolean;
     /** 消息标签：开启记忆库后由上下文分区生成 */
     tags?: Map<string, MessageTag>;
     /** 当前这条的语气/话题提示（内部使用，不要照抄） */
@@ -36,6 +38,7 @@ export interface PromptInput {
     topicLine?: string;
 }
 export declare const PASS_TOKEN = "<pass/>";
+export declare const DYNAMIC_STYLE_MARKER = "<!--qqgm:dynamic-->";
 export interface RenderRecordOptions {
     /** 本轮提示词里的消息索引（从 1 开始） */
     index?: number;

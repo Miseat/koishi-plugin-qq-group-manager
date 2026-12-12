@@ -47,6 +47,14 @@ import {
   WebSearchMode,
 } from './websearch';
 import { runToolLoop } from './tools/loop';
+import { detectUnverifiedActionClaim } from './agent/action-guard';
+import { classifyIntent } from './agent/intent-router';
+import { GroupBudgetGuard } from './agent/budget-guard';
+import {
+  createAgentMemoryTools,
+  extractTopicCandidate,
+  selectThinBaselineMemories,
+} from './tools/agent-memory';
 import { createWebSearchTool } from './tools/web-search';
 import { createReadWebpageTool } from './tools/read-webpage';
 import type { ToolDefinition } from './tools/types';
@@ -211,6 +219,8 @@ export class AiEngine {
   /** 状态持久化：退出/定时把上下文与待归纳桶写到 data/qqgm-ai-state.json */
   private persistEnabled = true;
   private persistTimer: any = null;
+  /** 按群日预算硬上限守护 */
+  readonly budgetGuard = new GroupBudgetGuard();
 
   constructor(host: AiHost, deps: AiDeps = {}) {
     this.host = host;
@@ -267,6 +277,8 @@ export class AiEngine {
       atBot: !!record.atBot,
       self: !!record.self,
       at: Number(record.at) || 0,
+      seq: Number(record.seq) > 0 ? Number(record.seq) : undefined,
+      topicId: record.topicId ? String(record.topicId) : undefined,
       command: record.command ? true : undefined,
     };
   }
@@ -296,6 +308,8 @@ export class AiEngine {
       atBot: !!raw.atBot,
       self: !!raw.self,
       at: Number(raw.at) || 0,
+      seq: Number(raw.seq) > 0 ? Number(raw.seq) : undefined,
+      topicId: raw.topicId ? String(raw.topicId) : undefined,
       command: !!raw.command,
     };
   }
@@ -342,6 +356,8 @@ export class AiEngine {
       if (st.records.length > this.contextWindow) {
         st.records = st.records.slice(-this.contextWindow);
       }
+      const maxSeq = st.records.reduce((m, r) => Math.max(m, Number(r.seq) || 0), 0);
+      if (maxSeq > 0) st.nextLocalSeq = maxSeq + 1;
       if (!st.records.length) {
         st.counter = 0;
         st.followup = null;
@@ -590,11 +606,55 @@ export class AiEngine {
       at: Number(session.timestamp) || this.now(),
     };
 
-    const evicted = state.push(record, contextWindow);
+    this.persistMessageAndTopic(session, record);
+    const useChunked = this.config.aiContextChunked !== false;
+    const evicted = useChunked
+      ? state.pushChunked(record, {
+        highWatermark: contextWindow,
+        lowWatermark: Math.max(6, Math.round(contextWindow * 0.65)),
+        maxChars: Math.max(0, Number(this.config.aiContextMaxChars ?? 12000)),
+      })
+      : state.push(record, contextWindow);
     this.emitEvicted(evicted, key, session);
     state.counter += 1;
     this.schedulePersist();
     return record;
+  }
+
+  /** 非阻塞落库群历史消息与更新话题生命周期状态机，并将稳定 seq 与 topicId 回绑到 record */
+  private persistMessageAndTopic(session: any, record: ChatRecord): void {
+    try {
+      const gid = String(session?.guildId || '').trim();
+      if (!gid || !record?.text || record.command) return;
+      const agentStore = typeof (this.host as any)?.getAgentStore === 'function'
+        ? (this.host as any).getAgentStore()
+        : null;
+      if (!agentStore) return;
+      const candidate = extractTopicCandidate(record.text);
+      let topicId = '';
+      if (typeof agentStore.updateTopicState === 'function') {
+        const topic = agentStore.updateTopicState(gid, candidate
+          ? { topicKey: candidate.topicKey, name: candidate.name, keywords: candidate.keywords, now: record.at || this.now() }
+          : { now: record.at || this.now() });
+        if (topic?.topic_key) topicId = String(topic.topic_key);
+      }
+      if (topicId) record.topicId = topicId;
+      if (typeof agentStore.recordMessage === 'function') {
+        const saved = agentStore.recordMessage({
+          groupId: gid,
+          messageId: record.id,
+          userId: record.userId,
+          userName: record.name,
+          content: record.text,
+          topicId,
+          inContext: 1,
+          createdAt: record.at || this.now(),
+        });
+        if (saved && Number(saved.seq) > 0) record.seq = Number(saved.seq);
+      }
+    } catch {
+      /* 历史落库异常不影响主消息链路 */
+    }
   }
 
   /** 追加一条系统注记（复读等），不进计数、不触发 */
@@ -986,10 +1046,17 @@ export class AiEngine {
       return null;
     }
 
+    const seqs = records
+      .map((r: any) => Number(r?.seq || 0))
+      .filter((n: number) => n > 0);
+    const sourceSeqs = seqs.length
+      ? (Math.min(...seqs) === Math.max(...seqs) ? `${seqs[0]}` : `${Math.min(...seqs)}-${Math.max(...seqs)}`)
+      : '';
+
     const savedList: Array<{ text: string; consolidated: boolean; removed: number; category: string }> = [];
     for (const entry of accepted) {
       try {
-        savedList.push(await this.saveLearnedMemory(kind, scope, entry.text, entry.category));
+        savedList.push(await this.saveLearnedMemory(kind, scope, entry.text, entry.category, sourceSeqs));
       } catch (error: any) {
         this.host.logger?.warn?.(`[memory-learn] 写入失败（${entry.category}）: ${String(error)}`);
       }
@@ -1024,6 +1091,7 @@ export class AiEngine {
     scope: any,
     text: string,
     category = "其他",
+    sourceSeqs = "",
   ): Promise<{ text: string; consolidated: boolean; removed: number; category: string }> {
     const cfg: any = this.config || {};
     const host: any = this.host;
@@ -1135,7 +1203,7 @@ export class AiEngine {
       }
     }
 
-    await host.commitAutoMemory(scope, { add: text, label: AUTO_MEMORY_LABEL, category: cat });
+    await host.commitAutoMemory(scope, { add: text, label: AUTO_MEMORY_LABEL, category: cat, topicId: cat, sourceSeqs });
     return { text, consolidated: false, removed: 0, category: cat };
   }
 
@@ -1277,6 +1345,10 @@ export class AiEngine {
       };
     }).filter((item) => item.text);
     if (!blocks.length) return { memories: [], blocks: [] };
+    if (this.config.aiAgenticMemoryEnabled !== false) {
+      const thin = selectThinBaselineMemories(rawBlocks, { maxItems: 3, maxTotalChars: 220 });
+      return { memories: thin, blocks };
+    }
     const recent = state.records.slice(-3).map((item) => item.text);
     const selected = selectMemoryBlocks(rawBlocks.map((item) => ({ ...item, text: memoryBlockBody(item.text) })), [record.text, ...recent], {
       limit: 3,
@@ -1397,7 +1469,8 @@ export class AiEngine {
       const allowPass = !mention;
       const memory = await this.loadMemoryContext(record, state, session);
       const contextRecords = this.clampContext(state.records);
-      // 记忆库开启时，把上下文按长期记忆锚点分池，只挑相关的旧消息 + 最近几条。
+      // 块级裁剪模式（默认）保留完整连续前缀吃满 KV Cache，仅取轻量语气/话题提示；关闭时回退旧分池筛选。
+      const useChunkedPrefix = this.config.aiContextChunked !== false;
       const pools = this.poolContextEnabled
         ? selectContext(contextRecords, memory.blocks, record, this.now(), {
           recentKeep: 6,
@@ -1405,31 +1478,77 @@ export class AiEngine {
           max: this.contextWindow,
         })
         : null;
+      const promptRecords = (!useChunkedPrefix && pools) ? pools.records : contextRecords;
       if (pools && this.debugPrompt) {
         this.host.logger.info(
           `[ai-pools] counts=${pools.counts.join('/')} kept=${pools.records.length}/${contextRecords.length}`
           + ` tone=${pools.current.tone} topic=${pools.current.topic} type=${pools.current.type}`,
         );
       }
-      const hookCtx: AiHookContext = {
+      const adminTools: ToolDefinition[] = typeof (this.host as any).buildChatAdminTools === 'function'
+        ? await (this.host as any).buildChatAdminTools(session)
+        : [];
+      const intent = classifyIntent({
+        text: record.text,
+        mention,
+        followup,
+        isAdmin: adminTools.length > 0,
+        hasQuote: Boolean(record.quote?.text),
+      });
+      this.log('agent-intent', {
+        intent: intent.intent,
+        confidence: intent.confidence,
+        reason: intent.reason,
+        suggestMemory: intent.suggestMemoryTool,
+        suggestAdmin: intent.suggestAdminTools,
+      }, session);
+
+      const hookCtx: AiHookContext & { intent?: string; tone?: string } = {
         session,
         groupId: String(session.guildId),
         mode: 'reply',
         current: record,
         recent: state.records.slice(-12),
+        intent: intent.intent,
+        tone: pools?.current?.tone,
       };
       const styleSections = this.clampStyle(await this.hooks.collectSections(hookCtx));
       const personaOverride = await this.hooks.collectPersonaOverride(hookCtx);
       const searchToolsEnabled = this.config.aiWebSearchEnabled !== false
         && String(this.config.aiWebSearchMode || 'auto') !== 'off';
-      const adminTools: ToolDefinition[] = typeof (this.host as any).buildChatAdminTools === 'function'
-        ? await (this.host as any).buildChatAdminTools(session)
+
+      const dailyLimit = Number(this.setting(session, 'aiDailyGroupTokenLimit') ?? this.config.aiDailyGroupTokenLimit ?? 0);
+      const budget = this.budgetGuard.check(String(session.guildId), dailyLimit, this.now());
+      if (budget.degraded && this.budgetGuard.shouldLogDegraded(String(session.guildId), this.now())) {
+        this.host.logger?.warn?.(
+          `[agent-budget] degraded guild=${session.guildId} used=${budget.usedTokens}/${budget.limitTokens}（当日超额，自动降级为无工具单轮模式）`,
+        );
+      }
+
+      const agenticMemoryEnabled = !budget.degraded
+        && this.config.aiAgenticMemoryEnabled !== false
+        && (this.config.enableMemory !== false || typeof (this.host as any).getAgentStore === 'function');
+      const scope = typeof (this.host as any).memoryScopeOf === 'function'
+        ? (this.host as any).memoryScopeOf(session)
+        : { kind: 'group', id: String(session.guildId || '') };
+      const memoryTools: ToolDefinition[] = agenticMemoryEnabled
+        ? createAgentMemoryTools({
+          groupId: String(session.guildId || ''),
+          scope,
+          qqgmDb: typeof (this.host as any).getQqgmDb === 'function' ? (this.host as any).getQqgmDb() : null,
+          agentStore: typeof (this.host as any).getAgentStore === 'function' ? (this.host as any).getAgentStore() : null,
+          readMemoryFile: (sc) => this.host.readMemoryFile(sc),
+          recentRecords: state.records,
+          now: this.now,
+        })
         : [];
+
+      const effectiveSearchToolsEnabled = !budget.degraded && searchToolsEnabled;
       const promptInput = {
         selfName: this.selfName,
         persona: personaOverride || this.personaPrompt,
         groupId: String(session.guildId),
-        records: pools ? pools.records : contextRecords,
+        records: promptRecords,
         current: record,
         mention,
         followup,
@@ -1438,8 +1557,9 @@ export class AiEngine {
         maxReplyChars: this.maxReplyChars,
         styleSections,
         webSearch: '',
-        webSearchEnabled: searchToolsEnabled,
+        webSearchEnabled: effectiveSearchToolsEnabled,
         adminToolsEnabled: adminTools.length > 0,
+        agenticMemoryEnabled,
         tags: pools?.tags,
         toneHint: pools?.toneHint,
         topicLine: pools?.topicLine,
@@ -1452,7 +1572,8 @@ export class AiEngine {
 
       const images = await this.collectImages(session, record, state);
       const allTools: ToolDefinition[] = [
-        ...(searchToolsEnabled ? this.buildSearchTools(session) : []),
+        ...(effectiveSearchToolsEnabled ? this.buildSearchTools(session) : []),
+        ...memoryTools,
         ...adminTools,
       ];
       const result = allTools.length
@@ -1522,7 +1643,48 @@ export class AiEngine {
         );
       }
 
-      const raw = String(result.text || '').trim();
+      let finalResult: any = result;
+      let raw = String(finalResult.text || '').trim();
+      if (adminTools.length > 0 && raw) {
+        const claim = detectUnverifiedActionClaim(raw, finalResult.traces || []);
+        if (claim.claimed) {
+          this.host.logger?.warn?.(
+            `[agent-guard] 检测到嘴上声称执行(${claim.actionKind})但未调用工具，触发补救工具轮 | guild=${session.guildId ?? '?'}`,
+          );
+          const retry = await runToolLoop(
+            (req) => this.callModel(req, {
+              kind: 'reply',
+              traceId: `${traceId}-guard`,
+              groupId: String(session.guildId),
+              trigger: 'action-guard-retry',
+            }),
+            {
+              system: `${prompt.system}\n\n【强制校验】你刚才的草稿回复声称已执行群管操作，但本轮实际并未调用任何群管工具！请立即调用对应的受控工具（delete_message / mute_member / unmute_member / propose_kick）真正执行，再根据真实工具返回结果作答；若无法执行，必须如实说明，严禁嘴上声称已执行。`,
+              user: `${prompt.user}\n\n（你刚才未调工具的草稿回复：${raw}）`,
+              tools: adminTools,
+              toolChoice: 'auto',
+              temperature: 0.2,
+              maxTokens: Number(this.config.aiMaxOutputTokens ?? 400),
+              maxRounds: 2,
+              deadlineMs: 8000,
+              context: {
+                groupId: String(session.guildId),
+                userId: String(session.userId || ''),
+                traceId: `${traceId}-guard`,
+                logger: this.host.logger,
+              },
+            },
+          );
+          if (retry.ok && retry.text) {
+            finalResult = retry;
+            raw = String(retry.text || '').trim();
+          }
+          const stillClaimed = detectUnverifiedActionClaim(raw, finalResult.traces || []);
+          if (stillClaimed.claimed) {
+            raw = `未实际调用群管工具执行操作（请引用目标消息发送 [recall] 直接撤回，或明确指定目标再试）。`;
+          }
+        }
+      }
       if (!raw || PASS_RE.test(raw)) {
         if (followup) state.followup = null;
         this.resetActiveCounter(state, mention, followup);
@@ -1758,6 +1920,9 @@ export class AiEngine {
     }
 
     const endedAt = this.now();
+    if (result?.usage) {
+      this.budgetGuard.recordUsage(groupId, result.usage, endedAt);
+    }
     this.emit('ai.request.end', {
       traceId,
       callId,

@@ -29,6 +29,10 @@ const {
     evaluateModerationWithAi,
     shouldScreenWithAi,
 } = require("./ai/moderation/engine");
+const { computeUserRiskSummary } = require("./ai/agent/risk-feedback");
+const { parseUndoCommand, parseRecallCommand, planRollbackActions } = require("./ai/agent/rollback");
+const { ReflectionRateLimiter, reflectOnRevokedDecision } = require("./ai/agent/reflection");
+const { BuiltinAgentStore } = require("./ai/agent/builtin-store");
 let PLUGIN_VERSION = 'unknown';
 try {
     PLUGIN_VERSION = require('../package.json').version || 'unknown';
@@ -312,6 +316,30 @@ class QQGroupManagerService extends koishi_1.Service {
         this._logger = ctx.logger('nestim-qq-group-manager');
         this.kickApprovals = new KickApprovalStore();
         this.aiModerationCooldown = new Map();
+        this.aiModerationPending = new Map();
+        this.aiModerationTimers = new Map();
+        this.reflectionLimiter = new ReflectionRateLimiter(6);
+        this.builtinAgentStore = new BuiltinAgentStore(ctx.baseDir || process.cwd());
+        ctx.on('dispose', () => {
+            for (const timer of this.aiModerationTimers.values()) clearTimeout(timer);
+            this.aiModerationTimers.clear();
+            this.aiModerationPending.clear();
+        });
+        const autoUpholdTimer = setInterval(() => {
+            try {
+                const store = this.getAgentStore();
+                const n = store?.autoUpholdPending?.(24 * 3600_000);
+                if (n > 0)
+                    this._logger.info(`[agent] 自动确认 ${n} 条已过宽限期的历史决策为 upheld`);
+                const pruned = store?.pruneMessages?.(30);
+                if (pruned > 0)
+                    this._logger.info(`[agent] 清理 ${pruned} 条超过 30 天的持久化历史消息`);
+            }
+            catch { /* ignore */ }
+        }, 3600_000);
+        if (typeof autoUpholdTimer.unref === 'function')
+            autoUpholdTimer.unref();
+        ctx.on('dispose', () => clearInterval(autoUpholdTimer));
         // 进程级共享钩子：主插件重载后仍是同一个对象，外部插件注册的钩子不会丢。
         const sharedHooks = getSharedAiHooks(this._logger);
         this.ai = new AiEngine(this, { hooks: sharedHooks });
@@ -1046,6 +1074,8 @@ class QQGroupManagerService extends koishi_1.Service {
             .filter(Boolean));
         const label = String(payload && payload.label || '自动归纳');
         const category = String(payload && payload.category || '').trim();
+        const topicId = String(payload && payload.topicId || category || '').trim();
+        const sourceSeqs = String(payload && payload.sourceSeqs || '').trim();
         const fullLabel = category ? `${label} · ${category}` : label;
         return this.runMemoryWriteLocked(async () => {
             const now = new Date();
@@ -1053,11 +1083,19 @@ class QQGroupManagerService extends koishi_1.Service {
             const block = `## ${stamp} · ${fullLabel}\n${add}`;
             const store = this.getMemoryStore();
             if (store) {
+                if (typeof store.supersedeSimilar === 'function' && !remove.size) {
+                    try {
+                        store.supersedeSimilar(scope, add, { category });
+                    }
+                    catch { /* ignore */ }
+                }
                 const written = store.commit(scope, {
                     add,
                     remove: [...remove],
                     label,
                     category,
+                    topicId,
+                    sourceSeqs,
                 });
                 try {
                     this.events?.emit?.('memory.committed', {
@@ -2472,16 +2510,88 @@ class QQGroupManagerService extends koishi_1.Service {
         }
         return Boolean(this.config.dryRun);
     }
+    /** 决策/结果/策略存储：优先使用 qqgm-sqlite，未安装时自动回落主插件内置 JSON 存储。 */
+    getAgentStore() {
+        const db = this.getQqgmDb();
+        if (db?.agent)
+            return db.agent;
+        return this.builtinAgentStore;
+    }
+    makeDecisionId() {
+        const d = new Date();
+        const stamp = [
+            String(d.getFullYear()).slice(-2),
+            String(d.getMonth() + 1).padStart(2, '0'),
+            String(d.getDate()).padStart(2, '0'),
+        ].join('');
+        const rand = Math.random().toString(16).slice(2, 8).toUpperCase().padEnd(6, '0');
+        return `D${stamp}-${rand}`;
+    }
     emitModerationAction(payload) {
+        let decisionId = String(payload?.decisionId || '').trim();
+        try {
+            const store = this.getAgentStore();
+            if (store?.recordDecision && payload?.groupId && payload?.action) {
+                const activePolicy = store.getActivePolicyVersion?.('group', String(payload.groupId));
+                const saved = store.recordDecision({
+                    decisionId: decisionId || undefined,
+                    groupId: String(payload.groupId),
+                    userId: String(payload.userId || ''),
+                    userName: String(payload.userName || ''),
+                    messageId: String(payload.messageId || ''),
+                    source: String(payload.source || 'ai'),
+                    action: String(payload.action),
+                    severity: String(payload.severity || 'medium'),
+                    durationMin: Number(payload.durationMin || 0),
+                    deleted: Boolean(payload.deleted),
+                    dryRun: Boolean(payload.dryRun),
+                    reason: String(payload.reason || ''),
+                    snippet: String(payload.snippet || ''),
+                    policyVersion: Number(activePolicy?.version || 0),
+                    ticketId: String(payload.ticketId || ''),
+                    status: String(payload.status || (payload.dryRun ? 'dry_run' : 'executed')),
+                });
+                if (saved?.decision_id)
+                    decisionId = saved.decision_id;
+            }
+        }
+        catch (err) {
+            this._logger.warn(`[agent] 写入决策记录失败: ${String(err)}`);
+        }
         try {
             this.events?.emit?.('moderation.action', {
                 at: Date.now(),
                 ...payload,
+                decisionId: decisionId || payload?.actionId || '',
             });
         }
         catch { /* 监控事件失败不影响主流程 */ }
+        return decisionId;
     }
     emitModerationApproval(payload) {
+        try {
+            const store = this.getAgentStore();
+            const lookupId = String(payload?.decisionId || payload?.ticketId || '').trim();
+            if (store?.addOutcome && lookupId) {
+                const st = String(payload?.status || '');
+                const typeMap = { approved: 'upheld', rejected: 'rejected', expired: 'expired' };
+                const outcomeType = typeMap[st];
+                if (outcomeType) {
+                    const updated = store.addOutcome(lookupId, {
+                        type: outcomeType,
+                        operatorId: String(payload?.approverId || 'system'),
+                        reason: String(payload?.note || (st === 'rejected' ? '管理员驳回踢人审批' : st === 'expired' ? '审批超时过期' : '管理员同意踢人审批')),
+                        updateStatus: st === 'approved' ? 'upheld' : outcomeType,
+                    });
+                    if (updated && st === 'rejected') {
+                        this.scheduleRevocationReflection(updated, String(payload?.note || '管理员驳回踢人审批'));
+                    }
+                }
+            }
+        }
+        catch (err) {
+            this._logger.warn(`[agent] 写入审批结果失败: ${String(err)}`);
+        }
         try {
             this.events?.emit?.('moderation.approval', {
                 at: Date.now(),
@@ -3555,6 +3665,10 @@ class QQGroupManagerService extends koishi_1.Service {
             return;
         if (await this.handleKickApprovalMessage(session))
             return;
+        if (await this.handleUndoDecisionMessage(session))
+            return;
+        if (await this.handleRecallDecisionMessage(session))
+            return;
         if (session.platform === 'onebot') {
             const policy = this.resolveModerationPolicy(session);
             const violation = await this.detectViolation(session, policy);
@@ -3767,7 +3881,15 @@ class QQGroupManagerService extends koishi_1.Service {
                     const reason = String(args?.reason || '管理员指令撤回').slice(0, 200);
                     if (!msgId)
                         return JSON.stringify({ ok: false, error: '缺少 message_id' });
-                    const deleted = await this.deleteMessage({ ...session, messageId: msgId }, policy);
+                    const actionSession = {
+                        bot: session.bot,
+                        platform: session.platform,
+                        guildId: session.guildId,
+                        channelId: session.channelId || session.guildId,
+                        userId: session.userId,
+                        messageId: msgId,
+                    };
+                    const deleted = await this.deleteMessage(actionSession, policy);
                     this.emitModerationAction({
                         actionId: `chat-del-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
                         source: 'ai',
@@ -3949,23 +4071,263 @@ class QQGroupManagerService extends koishi_1.Service {
             : `审批通过 #${targetTicket.id}，但执行失败：${kickRes.message}`));
         return true;
     }
+    /** 群内管理员一键撤销历史决策：`[undo] #D261211-XXXXXX [理由]`（省略编号则撤销本群最近一条）。 */
+    async handleUndoDecisionMessage(session) {
+        if (!session?.guildId)
+            return false;
+        const raw = String(session.content || '').trim();
+        const parsed = parseUndoCommand(raw);
+        if (!parsed)
+            return false;
+        const authorized = await this.shouldExemptViolationPunish(session);
+        if (!authorized) {
+            await session.send(this.styleText('只有群主、管理员或插件主人可以撤销管控决策。'));
+            return true;
+        }
+        const res = await this.rollbackDecision(parsed.decisionId, {
+            groupId: String(session.guildId),
+            operatorId: String(session.userId || ''),
+            operatorName: String(session.author?.nick || session.author?.name || session.username || session.userId || ''),
+            reason: parsed.reason,
+            session,
+        });
+        await session.send(this.styleText(res.message || (res.ok ? '已撤销。' : '撤销失败。')));
+        return true;
+    }
+    /** 群内管理员手动撤回：引用目标消息回复 `[recall] [理由]`，撤回后记为人工漏放样本（source=human, upheld）。 */
+    async handleRecallDecisionMessage(session) {
+        if (!session?.guildId)
+            return false;
+        const raw = String(session.content || '').trim();
+        const parsed = parseRecallCommand(raw);
+        if (!parsed)
+            return false;
+        const authorized = await this.shouldExemptViolationPunish(session);
+        if (!authorized) {
+            await session.send(this.styleText('只有群主、管理员或插件主人可以使用撤回指令。'));
+            return true;
+        }
+        const targetMsgId = parsed.messageId || String(session.quote?.id || '').trim();
+        if (!targetMsgId) {
+            await session.send(this.styleText('请引用要撤回的消息后发送 [recall]，或指定消息 ID： [recall] <消息ID>'));
+            return true;
+        }
+        const groupId = String(session.guildId);
+        const res = await this.recallMessageById(groupId, targetMsgId, {
+            session,
+            operatorId: String(session.userId || ''),
+            operatorName: String(session.author?.nick || session.author?.name || session.username || session.userId || ''),
+            targetUserId: String(session.quote?.user?.id || session.quote?.member?.user?.id || ''),
+            targetUserName: String(session.quote?.user?.nick || session.quote?.user?.name || session.quote?.member?.nick || ''),
+            snippet: String(session.quote?.content || '').slice(0, 160),
+            reason: parsed.reason || '管理员手动撤回（AI 漏放补录）',
+        });
+        await session.send(this.styleText(res.message));
+        return true;
+    }
+    /** 受控撤回指定消息（群内 `[recall]` 与 WebUI 一键撤回共用）。 */
+    async recallMessageById(groupId, messageId, options = {}) {
+        const gid = String(groupId || '').trim();
+        const mid = String(messageId || '').trim();
+        if (!gid || !mid)
+            return { ok: false, message: '缺少群号或消息 ID。' };
+        const bot = options.session?.bot
+            || (Array.isArray(this.ctx?.bots) ? this.ctx.bots.find((b) => b?.status === 1 || b?.online) || this.ctx.bots[0] : null);
+        if (!bot)
+            return { ok: false, message: '当前没有在线 Bot 实例，无法执行撤回。' };
+        const actionSession = options.session || { bot, guildId: gid, channelId: gid, platform: bot.platform || 'onebot' };
+        const delRes = await execDeleteMessage(actionSession, gid, mid);
+        if (!delRes.ok) {
+            return { ok: false, message: `撤回失败：${delRes.error || '协议端未返回成功'}` };
+        }
+        const store = this.getAgentStore();
+        if (options.decisionId && store?.addOutcome) {
+            store.addOutcome(String(options.decisionId), {
+                type: 'upheld',
+                operatorId: String(options.operatorId || 'webui'),
+                operatorName: String(options.operatorName || ''),
+                reason: String(options.reason || '手动补撤回原消息'),
+                meta: { recalledMessageId: mid },
+                updateStatus: 'upheld',
+            });
+            return { ok: true, message: `已撤回消息（#${mid}），并已关联到决策 #${options.decisionId}。` };
+        }
+        // 群内直接 [recall]：作为人工漏放正样本记录进决策闭环，反哺后续风险画像
+        const decisionId = this.makeDecisionId();
+        if (store?.recordDecision) {
+            store.recordDecision({
+                decisionId,
+                groupId: gid,
+                userId: String(options.targetUserId || ''),
+                userName: String(options.targetUserName || ''),
+                messageId: mid,
+                source: 'human',
+                action: 'delete',
+                severity: 'medium',
+                deleted: true,
+                dryRun: false,
+                reason: String(options.reason || '管理员手动撤回（AI 漏放补录）'),
+                snippet: String(options.snippet || ''),
+                status: 'upheld',
+            });
+        }
+        this._logger.info(`[agent-recall] id=${decisionId} group=${gid} msg=${mid} by=${options.operatorId || 'webui'}`);
+        try { this.events?.emit?.('agent.updated', { kind: 'recall', decisionId, groupId: gid }); } catch { /* ignore */ }
+        return { ok: true, decisionId, message: `已撤回消息（#${mid}），已记入人工复盘样本 #${decisionId}。` };
+    }
+    /** 执行受控决策回滚（群内 `[undo]` 与 WebUI 一键撤销共用），写入 outcomes(revoked) 并触发异步误判反思。 */
+    async rollbackDecision(decisionId, options = {}) {
+        const db = this.getQqgmDb();
+        const store = this.getAgentStore();
+        if (!store) {
+            return { ok: false, message: '决策存储未就绪，无法查询或回滚历史决策。' };
+        }
+        let target = decisionId ? store.getDecision(String(decisionId)) : null;
+        if (!target && !decisionId && options.groupId) {
+            const list = store.listDecisions({ groupId: String(options.groupId), limit: 10 });
+            target = list.find((item) => item.status !== 'revoked') || null;
+        }
+        if (!target) {
+            return { ok: false, message: decisionId ? `未找到决策 #${String(decisionId).replace(/^#/, '')}。` : '当前群暂无可撤销的历史决策。' };
+        }
+        const plan = planRollbackActions(target);
+        if (plan.alreadyRevoked) {
+            return { ok: false, decision: target, message: `决策 #${target.decision_id} 已被撤销过。` };
+        }
+        const actions = [];
+        const bot = options.session?.bot
+            || (Array.isArray(this.ctx?.bots) ? this.ctx.bots.find((b) => b?.status === 1 || b?.online) || this.ctx.bots[0] : null);
+        if (plan.unmuteUser && bot && target.group_id && target.user_id) {
+            try {
+                const actionSession = options.session || { bot, guildId: String(target.group_id), channelId: String(target.group_id), platform: bot.platform || 'onebot' };
+                const unmuteRes = await execGuildMute(actionSession, String(target.group_id), String(target.user_id), 0, `[撤销决策#${target.decision_id}]`);
+                actions.push(unmuteRes.ok ? `已解除禁言(${target.user_id})` : `解禁失败(${unmuteRes.error || 'unknown'})`);
+            }
+            catch (err) {
+                actions.push(`解禁异常(${String(err?.message || err)})`);
+            }
+        }
+        if (plan.removeBlacklist && target.group_id && target.user_id) {
+            try {
+                const removed = db?.removeBlacklist ? db.removeBlacklist({ kind: 'group', id: String(target.group_id) }, String(target.user_id)) : false;
+                actions.push(removed ? `已移出黑名单(${target.user_id})` : '黑名单中无此成员');
+            }
+            catch { /* ignore */ }
+        }
+        if (plan.cancelKickTicket && target.ticket_id) {
+            try {
+                this.kickApprovals.resolve(String(target.group_id), String(target.ticket_id), 'reject', String(options.operatorId || 'webui'));
+                actions.push(`已取消踢人审批单 #${target.ticket_id}`);
+            }
+            catch { /* ignore */ }
+        }
+        if (plan.irreversibleDeleteNote) {
+            actions.push('撤回消息在 QQ 协议中不可逆，已记录为误伤');
+        }
+        const reason = String(options.reason || '').trim() || '管理员撤销决策';
+        const updated = store.addOutcome(target.decision_id, {
+            type: 'revoked',
+            operatorId: String(options.operatorId || 'webui'),
+            operatorName: String(options.operatorName || ''),
+            reason,
+            meta: { rollbackActions: actions },
+            updateStatus: 'revoked',
+        });
+        this._logger.info(`[agent-rollback] decision=${target.decision_id} group=${target.group_id} user=${target.user_id} actions="${actions.join('；')}" reason="${reason}"`);
+        try { this.events?.emit?.('agent.updated', { kind: 'rollback', decisionId: target.decision_id, groupId: target.group_id }); } catch { /* ignore */ }
+        this.scheduleRevocationReflection(updated || target, reason);
+        const detail = actions.length ? `（${actions.join('；')}）` : '';
+        return {
+            ok: true,
+            decision: updated || target,
+            actions,
+            message: `已撤销决策 #${target.decision_id}${detail}，结果已记入管控闭环。`,
+        };
+    }
+    /** 异步误判反思：不阻塞主流程，受每群每小时限流保护，沉淀的经验可随时软失效。 */
+    scheduleRevocationReflection(decision, revokeReason) {
+        if (!decision || !this.ai || !this.config.aiApiKey || !this.config.aiModel)
+            return;
+        if (decision.source !== 'ai')
+            return;
+        const groupId = String(decision.group_id || '');
+        if (!groupId || !this.reflectionLimiter.allow(groupId))
+            return;
+        Promise.resolve().then(async () => {
+            const res = await reflectOnRevokedDecision(
+                (req) => this.ai.callModelForSubmodule(req, {
+                    kind: 'reflection',
+                    groupId,
+                    traceId: `refl-${decision.decision_id}`,
+                    trigger: 'revoked-decision',
+                }),
+                {
+                    decisionId: decision.decision_id,
+                    groupId,
+                    userName: decision.user_name || decision.user_id || '',
+                    action: decision.action || '',
+                    snippet: decision.snippet || '',
+                    originalReason: decision.reason || '',
+                    revokeReason: revokeReason || '',
+                    model: String(this.config.aiModerationModel || '').trim() || this.config.aiModel,
+                },
+            );
+            if (!res.ok || !res.shouldRemember || !res.note)
+                return;
+            const db = this.getQqgmDb();
+            if (db?.memory?.add) {
+                db.memory.add(
+                    { kind: 'group', id: groupId },
+                    {
+                        category: res.category || '防误伤经验',
+                        label: `Agent反思 · #${decision.decision_id}`,
+                        content: res.note,
+                    },
+                );
+            }
+            const store = this.getAgentStore();
+            if (store?.addOutcome) {
+                store.addOutcome(decision.decision_id, {
+                    type: 'reflected',
+                    operatorId: 'agent',
+                    operatorName: 'reflection',
+                    reason: res.note,
+                    meta: { category: res.category },
+                    updateStatus: null,
+                });
+            }
+            this._logger.info(`[agent-reflection] decision=${decision.decision_id} group=${groupId} category=${res.category} note="${res.note}"`);
+            try { this.events?.emit?.('agent.updated', { kind: 'reflection', decisionId: decision.decision_id, groupId }); } catch { /* ignore */ }
+        }).catch((err) => {
+            this._logger.warn(`[agent-reflection] 异步反思失败: ${String(err)}`);
+        });
+    }
     /** 规则粗筛未命中时的 AI 语义/谐音补漏管控。返回 true 表示已处置，不再走复读/闲聊。 */
-    async handleAiModeration(session, policy) {
+    async handleAiModeration(session, policy, extra = {}) {
         if (!session?.guildId || !session?.userId)
             return false;
         if (!this.config.aiApiKey || !this.config.aiModel)
             return false;
+        // 按群日预算硬上限检查：超额时自动降级为纯本地规则，跳过 AI 审核调用
+        const groupRule = this.findGroupRule?.(session.guildId);
+        const dailyLimit = Number(groupRule?.aiDailyGroupTokenLimit ?? this.config.aiDailyGroupTokenLimit ?? 0);
+        if (dailyLimit > 0 && this.ai?.budgetGuard) {
+            const budget = this.ai.budgetGuard.check(String(session.guildId), dailyLimit);
+            if (budget.degraded) {
+                if (this.ai.budgetGuard.shouldLogDegraded(String(session.guildId))) {
+                    this._logger.warn(`[agent-budget] degraded guild=${session.guildId} used=${budget.usedTokens}/${budget.limitTokens}（AI 审核自动降级为纯本地规则）`);
+                }
+                return false;
+            }
+        }
         // 权限免疫铁律：Bot 自身、插件主人、群主、管理员绝对免疫
         if (await this.shouldExemptViolationPunish(session))
             return false;
-        const text = String(this.extractTextForFilter(session) || '').trim();
+        const batchedItems = Array.isArray(extra.batchedItems) ? extra.batchedItems : null;
+        const text = batchedItems
+            ? batchedItems.map((it, idx) => `[${idx + 1}] ${it.text}`).join('\n')
+            : String(this.extractTextForFilter(session) || '').trim();
         if (!text)
-            return false;
-        // 同用户防连环冷却
-        const cooldownSec = Math.max(0, Number(this.config.aiModerationUserCooldownSeconds ?? 30));
-        const cooldownKey = `${session.guildId}:${session.userId}`;
-        const lastAt = this.aiModerationCooldown.get(cooldownKey) || 0;
-        if (cooldownSec > 0 && Date.now() - lastAt < cooldownSec * 1000)
             return false;
         // 计算规则低分疑似 / 白名单豁免提示
         const strongEval = this.evaluateBannedWords(text, { bannedWords: policy?.strongKeywords ?? [] });
@@ -3981,6 +4343,37 @@ class QQGroupManagerService extends koishi_1.Service {
         });
         if (!screen.screen)
             return false;
+        // 同用户防连环冷却：不再直接免检放过，改为短窗合并攒批，到期统一送审（最长延迟 8 秒）
+        const cooldownSec = Math.max(0, Number(this.config.aiModerationUserCooldownSeconds ?? 30));
+        const cooldownKey = `${session.guildId}:${session.userId}`;
+        const lastAt = this.aiModerationCooldown.get(cooldownKey) || 0;
+        const remainingMs = cooldownSec * 1000 - (Date.now() - lastAt);
+        if (!batchedItems && cooldownSec > 0 && remainingMs > 0) {
+            const queue = this.aiModerationPending.get(cooldownKey) || [];
+            queue.push({ session, policy, text, messageId: String(session.messageId || '') });
+            if (queue.length > 6)
+                queue.shift();
+            this.aiModerationPending.set(cooldownKey, queue);
+            if (!this.aiModerationTimers.has(cooldownKey)) {
+                const waitMs = Math.max(1000, Math.min(remainingMs + 200, 8000));
+                const timer = setTimeout(() => {
+                    this.aiModerationTimers.delete(cooldownKey);
+                    const items = this.aiModerationPending.get(cooldownKey) || [];
+                    this.aiModerationPending.delete(cooldownKey);
+                    if (!items.length)
+                        return;
+                    const last = items[items.length - 1];
+                    this.handleAiModeration(last.session, last.policy, { batchedItems: items }).catch((err) => {
+                        this._logger.warn(`[ai-moderation] 冷却合并批送审失败: ${String(err)}`);
+                    });
+                }, waitMs);
+                if (typeof timer.unref === 'function')
+                    timer.unref();
+                this.aiModerationTimers.set(cooldownKey, timer);
+            }
+            this._logger.info(`[ai-moderation] 冷却合并排队 count=${queue.length} | ${this.sessionTag(session)}`);
+            return false;
+        }
         const ruleHints = [];
         if (strongEval.total > 0)
             ruleHints.push(`强词部分命中(${strongEval.total}分): ${strongEval.evaluations.map((e) => e.keyword).join('、')}`);
@@ -3996,8 +4389,14 @@ class QQGroupManagerService extends koishi_1.Service {
             .map((r) => `${r.name || r.userId}: ${String(r.text || '').slice(0, 100)}`);
         const prevViolation = this.violationRecords.get(cooldownKey);
         const recentViolationCount = prevViolation ? Number(prevViolation.count || 0) : 0;
+        const riskStore = this.getAgentStore();
+        const riskHistory = riskStore?.getUserRiskHistory
+            ? riskStore.getUserRiskHistory(String(session.guildId), String(session.userId), { windowDays: 30 })
+            : [];
+        const riskSummary = riskHistory.length ? computeUserRiskSummary(riskHistory) : null;
         const userName = String(session.author?.nick || session.author?.name || session.username || session.userId);
         const traceId = `mod-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        const decisionId = this.makeDecisionId();
         const decision = await evaluateModerationWithAi(
             (req) => this.ai.callModelForSubmodule(req, {
                 kind: 'moderation',
@@ -4016,6 +4415,7 @@ class QQGroupManagerService extends koishi_1.Service {
                 whitelistKeywords: Array.isArray(policy.whitelistKeywords) ? policy.whitelistKeywords : [],
                 recentContext,
                 recentViolationCount,
+                userRiskSummary: riskSummary?.promptText || '',
                 ruleHint: ruleHints.join('；'),
                 maxMuteMinutes: Number(policy.aiModerationMaxMuteMinutes ?? 60),
                 allowDelete: policy.autoDeleteViolation !== false,
@@ -4034,14 +4434,23 @@ class QQGroupManagerService extends koishi_1.Service {
         let status = policy.dryRun ? 'dry_run' : 'executed';
         let ticketId = '';
         if (decision.deleteMessage && policy.autoDeleteViolation !== false) {
-            deleted = await this.deleteMessage(session, policy);
+            if (batchedItems && batchedItems.length > 1) {
+                for (const item of batchedItems) {
+                    const ok = await this.deleteMessage(item.session, item.policy);
+                    if (ok)
+                        deleted = true;
+                }
+            }
+            else {
+                deleted = await this.deleteMessage(session, policy);
+            }
         }
         if (decision.action === 'warn') {
             if (!policy.dryRun) {
                 this.recordViolation(session, policy);
                 if (policy.sendViolationNotice) {
                     try {
-                        await session.send(this.styleText(`提醒 ${userName}：${decision.reason}`));
+                        await session.send(this.styleText(`提醒 ${userName}：${decision.reason}（#${decisionId}）`));
                     }
                     catch { /* ignore */ }
                 }
@@ -4056,7 +4465,7 @@ class QQGroupManagerService extends koishi_1.Service {
                 if (policy.sendViolationNotice) {
                     try {
                         await session.send(this.styleText(muteRes.ok
-                            ? `已禁言 ${userName} ${decision.muteMinutes} 分钟（原因：${decision.reason}）。`
+                            ? `已禁言 ${userName} ${decision.muteMinutes} 分钟（原因：${decision.reason} | #${decisionId}，管理员可发送 [undo] #${decisionId} 撤销）。`
                             : `AI 管控尝试禁言失败：${muteRes.message}`));
                     }
                     catch { /* ignore */ }
@@ -4094,8 +4503,9 @@ class QQGroupManagerService extends koishi_1.Service {
                 catch { /* ignore */ }
             }
         }
-        this._logger.info(`[ai-moderation] action=${decision.action} mute=${decision.muteMinutes}m deleted=${deleted} dryRun=${policy.dryRun} screen=${screen.reason} reason="${decision.reason}" | ${this.sessionTag(session)}`);
+        this._logger.info(`[ai-moderation] id=${decisionId} action=${decision.action} mute=${decision.muteMinutes}m deleted=${deleted} dryRun=${policy.dryRun} screen=${screen.reason} reason="${decision.reason}" | ${this.sessionTag(session)}`);
         this.emitModerationAction({
+            decisionId,
             actionId,
             ticketId,
             source: 'ai',
@@ -4105,6 +4515,7 @@ class QQGroupManagerService extends koishi_1.Service {
             messageId: String(session.messageId || ''),
             snippet,
             action: decision.action,
+            severity: decision.severity,
             deleted,
             durationMin: decision.muteMinutes,
             reason: decision.reason,

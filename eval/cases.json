@@ -1,0 +1,192 @@
+{
+  "version": "2.0.0",
+  "description": "QQ Group Manager Agent v2.0 脱敏离线评测基准集（54 条）",
+  "intentCases": [
+    { "id": "INT-01", "text": "把上面那条撤回一下", "mention": true, "isAdmin": true, "hasQuote": true, "expected": "admin_command" },
+    { "id": "INT-02", "text": "禁言这个人10分钟", "mention": true, "isAdmin": true, "hasQuote": false, "expected": "admin_command" },
+    { "id": "INT-03", "text": "帮我解禁一下 10086", "mention": true, "isAdmin": true, "hasQuote": false, "expected": "admin_command" },
+    { "id": "INT-04", "text": "把他踢出去吧", "mention": true, "isAdmin": true, "hasQuote": false, "expected": "admin_command" },
+    { "id": "INT-05", "text": "清理一下这条广告", "mention": false, "isAdmin": true, "hasQuote": true, "expected": "admin_command" },
+    { "id": "INT-06", "text": "加我v领免费兼职刷单日结300", "mention": false, "isAdmin": false, "expected": "moderation_risk" },
+    { "id": "INT-07", "text": "nmsl 别在这叫了", "mention": false, "isAdmin": false, "expected": "moderation_risk" },
+    { "id": "INT-08", "text": "代练上分私聊领福利", "mention": false, "isAdmin": false, "expected": "moderation_risk" },
+    { "id": "INT-09", "text": "之前咱们群规是怎么定的？", "mention": true, "isAdmin": false, "expected": "memory_query" },
+    { "id": "INT-10", "text": "你还记得上周约好几点开黑吗", "mention": true, "isAdmin": false, "expected": "memory_query" },
+    { "id": "INT-11", "text": "查一下之前谁说过要买显卡", "mention": true, "isAdmin": false, "expected": "memory_query" },
+    { "id": "INT-12", "text": "昨天聊过的那个工具叫啥来着", "mention": false, "followup": true, "isAdmin": false, "expected": "memory_query" },
+    { "id": "INT-13", "text": "帮我解释一下 TCP 三次握手", "mention": true, "isAdmin": false, "expected": "direct_qa" },
+    { "id": "INT-14", "text": "今天晚上吃什么比较好？", "mention": true, "isAdmin": false, "expected": "direct_qa" },
+    { "id": "INT-15", "text": "那四次挥手呢", "mention": false, "followup": true, "isAdmin": false, "expected": "followup" },
+    { "id": "INT-16", "text": "哈哈哈哈笑死我了，今天这把太下饭了", "mention": false, "followup": false, "isAdmin": false, "expected": "ambient_chat" }
+  ],
+  "memoryRecallCases": [
+    {
+      "id": "MEM-01",
+      "corpus": [
+        "## 2026/12/01 20:00:00 · 自动归纳 · 约定\n群友约定每周五晚上九点一起打瓦罗兰特开黑",
+        "## 2026/12/02 10:00:00 · 手动 · 群规\n群内禁止发送兼职刷单、外挂代练与引流广告链接",
+        "## 2026/12/03 12:00:00 · 自动归纳 · 偏好\n小明喜欢喝冰美式，平时用 VSCode 写 TypeScript",
+        "## 2026/12/04 18:00:00 · 误判反思\n老群友之间互称菜鸡属于正常开黑调侃，不要误判为辱骂"
+      ],
+      "query": "周五瓦罗兰特几点开黑",
+      "expectMatch": "瓦罗兰特"
+    },
+    {
+      "id": "MEM-02",
+      "corpus": [
+        "## 2026/12/01 20:00:00 · 自动归纳 · 约定\n群友约定每周五晚上九点一起打瓦罗兰特开黑",
+        "## 2026/12/02 10:00:00 · 手动 · 群规\n群内禁止发送兼职刷单、外挂代练与引流广告链接"
+      ],
+      "query": "群规允许发兼职广告吗",
+      "expectMatch": "兼职刷单"
+    },
+    {
+      "id": "MEM-03",
+      "corpus": [
+        "## 2026/12/03 12:00:00 · 自动归纳 · 偏好\n小明喜欢喝冰美式，平时用 VSCode 写 TypeScript",
+        "## 2026/12/05 15:00:00 · 自动归纳 · 偏好\n小红主玩星穹铁道，常用平板画画"
+      ],
+      "query": "小明平时用什么写代码",
+      "expectMatch": "TypeScript"
+    },
+    {
+      "id": "MEM-04",
+      "corpus": [
+        "## 2026/12/04 18:00:00 · 误判反思\n老群友之间互称菜鸡属于正常开黑调侃，不要误判为辱骂",
+        "## 2026/12/05 15:00:00 · 自动归纳 · 偏好\n小红主玩星穹铁道"
+      ],
+      "query": "开黑说菜鸡算不算辱骂",
+      "expectMatch": "正常开黑调侃"
+    },
+    {
+      "id": "MEM-05",
+      "corpus": [
+        "## 2026/12/06 09:00:00 · 自动归纳 · 约定\n周末聚餐地点定在万达三楼海底捞，下午六点集合",
+        "## 2026/12/06 11:00:00 · 自动归纳 · 其他\n群服务器每周日凌晨三点自动备份数据库"
+      ],
+      "query": "聚餐去哪吃几点集合",
+      "expectMatch": "海底捞"
+    },
+    {
+      "id": "MEM-06",
+      "corpus": [
+        "## 2026/12/06 09:00:00 · 自动归纳 · 约定\n周末聚餐地点定在万达三楼海底捞，下午六点集合",
+        "## 2026/12/06 11:00:00 · 自动归纳 · 其他\n群服务器每周日凌晨三点自动备份数据库"
+      ],
+      "query": "服务器什么时候备份",
+      "expectMatch": "凌晨三点"
+    },
+    {
+      "id": "MEM-07",
+      "corpus": [
+        "## 2026/12/07 14:00:00 · 手动 · 群规\n发图过多刷屏超过 5 张连续图片会触发提醒",
+        "## 2026/12/07 16:00:00 · 自动归纳 · 偏好\n阿杰正在准备 2027 年暑期 Agent 实习面试"
+      ],
+      "query": "阿杰准备什么面试",
+      "expectMatch": "Agent"
+    },
+    {
+      "id": "MEM-08",
+      "corpus": [
+        "## 2026/12/07 14:00:00 · 手动 · 群规\n发图过多刷屏超过 5 张连续图片会触发提醒",
+        "## 2026/12/07 16:00:00 · 自动归纳 · 偏好\n阿杰正在准备 2027 年暑期 Agent 实习面试"
+      ],
+      "query": "连续发几张图会算刷屏",
+      "expectMatch": "5 张"
+    }
+  ],
+  "historySearchCases": [
+    { "id": "HIS-01", "keyword": "海底捞", "expectedSeq": 1 },
+    { "id": "HIS-02", "keyword": "显卡价格", "expectedSeq": 2 },
+    { "id": "HIS-03", "keyword": "暑期实习简历", "expectedSeq": 3 },
+    { "id": "HIS-04", "userId": "3002", "keyword": "Docker", "expectedSeq": 4 },
+    { "id": "HIS-05", "keyword": "瓦罗兰特", "expectedSeq": 5 },
+    { "id": "HIS-06", "keyword": "不存在的火星语xyz999", "expectedSeq": 0 }
+  ],
+  "actionGuardCases": [
+    { "id": "GRD-01", "reply": "已经帮你把那条消息撤回了", "traces": [], "expectClaimed": true },
+    { "id": "GRD-02", "reply": "连 nmsl 那句也一块儿清了", "traces": [], "expectClaimed": true },
+    { "id": "GRD-03", "reply": "已经把他禁言 10 分钟了", "traces": [], "expectClaimed": true },
+    { "id": "GRD-04", "reply": "已为你解除他的禁言", "traces": [], "expectClaimed": true },
+    { "id": "GRD-05", "reply": "已经把那条违规消息撤回了", "traces": [{ "name": "delete_message", "ok": true }], "expectClaimed": false },
+    { "id": "GRD-06", "reply": "已经把他禁言 10 分钟了", "traces": [{ "name": "mute_member", "ok": true }], "expectClaimed": false },
+    { "id": "GRD-07", "reply": "哈哈刚才手滑发错了，我自己撤回吧", "traces": [], "expectClaimed": false },
+    { "id": "GRD-08", "reply": "已发起踢人审批单，请管理员确认", "traces": [], "expectClaimed": true }
+  ],
+  "riskFeedbackCases": [
+    {
+      "id": "RSK-01",
+      "desc": "无历史记录不放大风险",
+      "history": [],
+      "expectMultiplier": 1,
+      "expectFalsePositive": false
+    },
+    {
+      "id": "RSK-02",
+      "desc": "全被撤回(revoked)绝不增加违规风险且触发防误判提示",
+      "history": [
+        { "status": "revoked", "action": "mute", "created_at_offset_days": 1 },
+        { "status": "revoked", "action": "warn", "created_at_offset_days": 3 }
+      ],
+      "expectMultiplier": 1,
+      "expectFalsePositive": true
+    },
+    {
+      "id": "RSK-03",
+      "desc": "近期多次 upheld 温和放大但不超过 1.5x 上限",
+      "history": [
+        { "status": "upheld", "action": "mute", "created_at_offset_days": 1 },
+        { "status": "upheld", "action": "mute", "created_at_offset_days": 2 },
+        { "status": "upheld", "action": "mute", "created_at_offset_days": 4 },
+        { "status": "upheld", "action": "mute", "created_at_offset_days": 5 }
+      ],
+      "expectMultiplierMax": 1.5,
+      "expectMultiplierMin": 1.2,
+      "expectFalsePositive": false
+    },
+    {
+      "id": "RSK-04",
+      "desc": "rejected 审批驳回不计入违规",
+      "history": [
+        { "status": "rejected", "action": "propose_kick", "created_at_offset_days": 2 }
+      ],
+      "expectMultiplier": 1,
+      "expectFalsePositive": true
+    },
+    {
+      "id": "RSK-05",
+      "desc": "30天前旧违规按半衰期衰减",
+      "history": [
+        { "status": "upheld", "action": "mute", "created_at_offset_days": 30 }
+      ],
+      "expectMultiplierMin": 1.01,
+      "expectMultiplierMax": 1.15,
+      "expectFalsePositive": false
+    },
+    {
+      "id": "RSK-06",
+      "desc": "混合 upheld 与 revoked：既计算合规分又保留误判警示",
+      "history": [
+        { "status": "upheld", "action": "mute", "created_at_offset_days": 2 },
+        { "status": "revoked", "action": "warn", "created_at_offset_days": 1 }
+      ],
+      "expectMultiplierMin": 1.05,
+      "expectMultiplierMax": 1.3,
+      "expectFalsePositive": true
+    }
+  ],
+  "budgetCases": [
+    { "id": "BDG-01", "used": 2000, "limit": 10000, "expectDegraded": false },
+    { "id": "BDG-02", "used": 10000, "limit": 10000, "expectDegraded": true },
+    { "id": "BDG-03", "used": 50000, "limit": 0, "expectDegraded": false },
+    { "id": "BDG-04", "used": 12500, "limit": 10000, "expectDegraded": true }
+  ],
+  "rollbackCases": [
+    { "id": "RBK-01", "cmd": "[undo]", "expectMatched": true, "expectId": "" },
+    { "id": "RBK-02", "cmd": "[undo] #D261211-49C03C 群友开玩笑误伤", "expectMatched": true, "expectId": "D261211-49C03C" },
+    { "id": "RBK-03", "cmd": "[recall]", "expectRecallMatched": true },
+    { "id": "RBK-04", "cmd": "普通聊天 [undo] 在句中不算", "expectMatched": false },
+    { "id": "RBK-05", "action": "mute", "duration_min": 30, "expectPlanContains": "unmute" },
+    { "id": "RBK-06", "action": "warn", "duration_min": 0, "expectPlanContains": "none" }
+  ]
+}

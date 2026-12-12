@@ -164,6 +164,21 @@ export interface QqgmSdk {
   chat(request: any): Promise<any>;
   /** 复用主插件的图片解析链路 */
   images(session: any): Promise<string[]>;
+  /** 受控回滚一条 Agent 决策（WebUI / 外部插件调用） */
+  rollbackDecision(decisionId: string, options?: {
+    groupId?: string;
+    operatorId?: string;
+    operatorName?: string;
+    reason?: string;
+  }): Promise<any>;
+  /** 受控撤回一条指定消息（WebUI 一键撤回调用） */
+  recallMessage(groupId: string, messageId: string, options?: {
+    decisionId?: string;
+    operatorId?: string;
+    reason?: string;
+  }): Promise<any>;
+  /** 决策/结果/策略存储（优先 qqgm-sqlite，未安装时自动回落主插件内置存储） */
+  readonly agentStore: any;
 }
 
 /**
@@ -223,6 +238,34 @@ export class QqgmSdkFacade implements QqgmSdk {
 
   emit(event: string, payload: any = {}): void {
     this.events.emit(event, payload);
+  }
+
+  rollbackDecision(decisionId: string, options: {
+    groupId?: string;
+    operatorId?: string;
+    operatorName?: string;
+    reason?: string;
+  } = {}): Promise<any> {
+    if (!this.current || typeof this.current.rollbackDecision !== 'function') {
+      return Promise.resolve({ ok: false, message: '主插件未就绪，无法执行回滚' });
+    }
+    return this.current.rollbackDecision(decisionId, options);
+  }
+
+  recallMessage(groupId: string, messageId: string, options: {
+    decisionId?: string;
+    operatorId?: string;
+    reason?: string;
+  } = {}): Promise<any> {
+    if (!this.current || typeof this.current.recallMessageById !== 'function') {
+      return Promise.resolve({ ok: false, message: '主插件未就绪，无法执行撤回' });
+    }
+    return this.current.recallMessageById(groupId, messageId, options);
+  }
+
+  get agentStore(): any {
+    if (!this.current || typeof this.current.getAgentStore !== 'function') return null;
+    return this.current.getAgentStore();
   }
 }
 

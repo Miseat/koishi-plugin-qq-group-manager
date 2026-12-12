@@ -25,8 +25,23 @@ export interface ChatRecord {
   atBot: boolean;
   self: boolean;
   at: number;
+  /** 持久化稳定单调序号（每群递增），用于块级裁剪锚点与记忆溯源 */
+  seq?: number;
+  /** 本条消息命中的话题标识（轻量提取或状态机分配），用于话题边界对齐 */
+  topicId?: string;
   /** 指令类消息：进入上下文但不参与触发/计数 */
   command?: boolean;
+}
+
+export interface ChunkedEvictionOptions {
+  /** 高水位（达到此条数时触发整块裁剪） */
+  highWatermark: number;
+  /** 低水位（裁剪后保留的大致条数，默认约为高水位的 65%） */
+  lowWatermark?: number;
+  /** 总字符安全阀（防超长转发/长文刷屏拉爆 token，0 表示不限） */
+  maxChars?: number;
+  /** 自然断点时间间隔阈值（毫秒，默认 5 分钟） */
+  gapMs?: number;
 }
 
 export interface FollowupState {
@@ -45,6 +60,8 @@ export class GroupState {
   lastCooldownNoticeAt = 0;
   /** 伪随机加成：随机未命中时累加，命中后归零 */
   randomBoost = 0;
+  /** 内存兜底单调序号（当无持久化 seq 返回时使用） */
+  nextLocalSeq = 1;
   inFlight = false;
   followup: FollowupState | null = null;
   seen = new Map<string, number>();
@@ -60,6 +77,89 @@ export class GroupState {
   push(record: ChatRecord, window: number): ChatRecord[] {
     this.records.push(record);
     return this.trim(window);
+  }
+
+  /** 估算一条记录进入提示词的大致字符数（用于安全阀） */
+  private recordChars(r: ChatRecord): number {
+    return String(r.text || '').length
+      + String(r.quote?.text || '').length
+      + String(r.forwardText || '').length
+      + 32;
+  }
+
+  /**
+   * 双水位块级裁剪（Chunked Eviction）+ 话题/时间自然断点对齐：
+   * - 未触达高水位且未超字符安全阀时，绝不裁剪头部，确保前缀缓存连续命中；
+   * - 触达高水位时，优先在时间间隔 ≥ gapMs 或 topicId 切换处一次性整块裁出，
+   *   保留话题完整度，并把整块送入记忆归纳与溯源。
+   */
+  pushChunked(record: ChatRecord, options: ChunkedEvictionOptions): ChatRecord[] {
+    if (!record.seq || record.seq <= 0) {
+      record.seq = this.nextLocalSeq;
+      this.nextLocalSeq += 1;
+    } else if (record.seq >= this.nextLocalSeq) {
+      this.nextLocalSeq = record.seq + 1;
+    }
+    this.records.push(record);
+
+    const high = Math.max(6, Math.floor(Number(options.highWatermark) || 40));
+    const low = Math.max(
+      4,
+      Math.min(high - 2, Math.floor(Number(options.lowWatermark) || Math.round(high * 0.65))),
+    );
+    const maxChars = Math.max(0, Math.floor(Number(options.maxChars) || 0));
+    const gapMs = Math.max(30_000, Number(options.gapMs) || 5 * 60_000);
+
+    let totalChars = 0;
+    if (maxChars > 0) {
+      for (const r of this.records) totalChars += this.recordChars(r);
+    }
+
+    const overCount = this.records.length > high;
+    const overChars = maxChars > 0 && totalChars > maxChars && this.records.length > 6;
+    if (!overCount && !overChars) return [];
+
+    // 1. 计算基础裁剪块大小，并在附近 ±4 条内寻找时间断点或话题切换断点
+    const minKeep = Math.min(4, this.records.length - 1);
+    const baseCut = overCount
+      ? Math.max(1, this.records.length - low)
+      : Math.max(1, Math.floor(this.records.length * 0.35));
+    const searchFrom = Math.max(1, baseCut - 4);
+    const searchTo = Math.min(this.records.length - minKeep, baseCut + 4);
+
+    let bestCut = Math.min(this.records.length - minKeep, Math.max(1, baseCut));
+    let bestScore = -1;
+    for (let i = searchFrom; i <= searchTo; i += 1) {
+      const prev = this.records[i - 1];
+      const next = this.records[i];
+      if (!prev || !next) continue;
+      let score = 0;
+      const gap = (Number(next.at) || 0) - (Number(prev.at) || 0);
+      if (gap >= gapMs) score += 100;
+      else if (gap >= 60_000) score += 30;
+      if (prev.topicId && next.topicId && prev.topicId !== next.topicId) score += 60;
+      // 距离基础切点越近轻微加分，避免一次裁过多或过少
+      score -= Math.abs(i - baseCut) * 2;
+      if (score > bestScore) {
+        bestScore = score;
+        bestCut = i;
+      }
+    }
+
+    const evicted = this.records.splice(0, bestCut);
+
+    // 2. 字符安全阀兜底：若仍超出 maxChars，继续从头部补裁（至少保留最近 4 条）
+    if (maxChars > 0) {
+      let remainChars = 0;
+      for (const r of this.records) remainChars += this.recordChars(r);
+      while (remainChars > maxChars && this.records.length > 4) {
+        const drop = this.records.shift();
+        if (!drop) break;
+        remainChars -= this.recordChars(drop);
+        evicted.push(drop);
+      }
+    }
+    return evicted;
   }
 
   /** 事件去重：同一 messageId 15 秒内只处理一次 */

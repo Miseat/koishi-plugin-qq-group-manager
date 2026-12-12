@@ -122,6 +122,10 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
     handleMemberAdded(session: any): Promise<void>;
     kickApprovals: KickApprovalStore;
     aiModerationCooldown: Map<any, any>;
+    aiModerationPending: Map<any, any>;
+    aiModerationTimers: Map<any, any>;
+    reflectionLimiter: ReflectionRateLimiter;
+    builtinAgentStore: BuiltinAgentStore;
     ai: AiEngine;
     sdk: import("./ai/sdk").QqgmSdkFacade;
     events: import("./ai/sdk").QqgmEventBus;
@@ -385,7 +389,10 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
     hasForwardMessage(session: any): any;
     normalizeGuildId(guildId: any): any;
     isDryRun(session: any): any;
-    emitModerationAction(payload: any): void;
+    /** 决策/结果/策略存储：优先使用 qqgm-sqlite，未安装时自动回落主插件内置 JSON 存储。 */
+    getAgentStore(): any;
+    makeDecisionId(): string;
+    emitModerationAction(payload: any): string;
     emitModerationApproval(payload: any): void;
     resolveModerationPolicy(session: any): {
         bannedWords: any;
@@ -425,7 +432,7 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
      * 短关键词（2~4 字）极易被无关文本凑齐（如「领导说…红色包装袋」凑出「领红包」），
      * 因此对短词要求更高的置信度；长词本身信息量足，门槛可放宽。
      */
-    minBannedWordConfidence(keywordLength: any): 1 | 0.55 | 0.6 | 0.65 | 0.45;
+    minBannedWordConfidence(keywordLength: any): 1 | 0.65 | 0.55 | 0.6 | 0.45;
     subsequenceMatch(text: any, keyword: any): {
         start: any;
         end: any;
@@ -675,8 +682,41 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
     flushExpiredKickApprovals(): void;
     /** 处理管理员/群主/插件主人的踢人审批（支持 `[approve]/[reject] #K101` 或引用审批消息回复“同意/拒绝”）。 */
     handleKickApprovalMessage(session: any): Promise<boolean>;
+    /** 群内管理员一键撤销历史决策：`[undo] #D261211-XXXXXX [理由]`（省略编号则撤销本群最近一条）。 */
+    handleUndoDecisionMessage(session: any): Promise<boolean>;
+    /** 群内管理员手动撤回：引用目标消息回复 `[recall] [理由]`，撤回后记为人工漏放样本（source=human, upheld）。 */
+    handleRecallDecisionMessage(session: any): Promise<boolean>;
+    /** 受控撤回指定消息（群内 `[recall]` 与 WebUI 一键撤回共用）。 */
+    recallMessageById(groupId: any, messageId: any, options?: {}): Promise<{
+        ok: boolean;
+        message: string;
+        decisionId?: undefined;
+    } | {
+        ok: boolean;
+        decisionId: string;
+        message: string;
+    }>;
+    /** 执行受控决策回滚（群内 `[undo]` 与 WebUI 一键撤销共用），写入 outcomes(revoked) 并触发异步误判反思。 */
+    rollbackDecision(decisionId: any, options?: {}): Promise<{
+        ok: boolean;
+        message: string;
+        decision?: undefined;
+        actions?: undefined;
+    } | {
+        ok: boolean;
+        decision: any;
+        message: string;
+        actions?: undefined;
+    } | {
+        ok: boolean;
+        decision: any;
+        actions: string[];
+        message: string;
+    }>;
+    /** 异步误判反思：不阻塞主流程，受每群每小时限流保护，沉淀的经验可随时软失效。 */
+    scheduleRevocationReflection(decision: any, revokeReason: any): void;
     /** 规则粗筛未命中时的 AI 语义/谐音补漏管控。返回 true 表示已处置，不再走复读/闲聊。 */
-    handleAiModeration(session: any, policy: any): Promise<boolean>;
+    handleAiModeration(session: any, policy: any, extra?: {}): Promise<boolean>;
     /**
      * 待审入群申请的落盘文件路径。
      * 与 Memory.md 同目录（ctx.baseDir），可用 Koishi 控制台「探索器 Explorer」直接查看。
@@ -789,4 +829,6 @@ export function paginateMemoryList(blocks: string[], rawPage?: string | number, 
 };
 import koishi_1 = require("koishi");
 import { KickApprovalStore } from "./ai/moderation/approval";
+import { ReflectionRateLimiter } from "./ai/agent/reflection";
+import { BuiltinAgentStore } from "./ai/agent/builtin-store";
 import { AiEngine } from "./ai/engine";

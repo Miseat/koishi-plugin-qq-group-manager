@@ -58,6 +58,7 @@ export const Config = Schema.intersect([
             aiPseudoRandomStep: Schema.number().min(0).max(1).step(0.001).description('该群伪随机每次未命中增加的概率（留空跟随全局）。'),
             aiMinReplyIntervalSeconds: Schema.natural().description('该群模型调用冷却（秒；留空跟随全局 aiMinReplyIntervalSeconds）。'),
             aiCooldownNotice: Schema.boolean().description('该群被 @ 但处于冷却时是否提示还剩多久（留空跟随全局）。'),
+            aiDailyGroupTokenLimit: Schema.natural().description('该群每日 Token 硬上限（0 或留空跟随全局；超额后自动降级为无工具单轮与纯规则模式）。'),
         })).role('table').default([]).description('按群覆盖策略（AI 回复、违禁词、白名单、禁止项、自动管控、入群审核、黑名单；未命中群号时使用全局默认）。'),
         enableAutoMute: Schema.boolean().default(false).description('启用自动禁言：成员在统计窗口内累计违规达到阈值后自动禁言。'),
         autoMuteViolationThreshold: Schema.natural().default(3).description('触发自动禁言所需的累计违规次数。'),
@@ -216,6 +217,9 @@ export const Config = Schema.intersect([
         aiEnableFollowupAfterMention: Schema.boolean().default(true).description('点名触发后，是否跟随该用户一段时间继续对话。'),
         aiFollowupWindowSeconds: Schema.natural().default(120).description('点名后跟随该用户的持续时间（秒）。'),
         aiFollowupMaxTurns: Schema.natural().default(3).description('一次点名会话最多继续回复轮数。'),
+        aiAgenticMemoryEnabled: Schema.boolean().default(true).description('启用 Agentic Memory：常驻仅注入薄底色记忆，把 search_memory / search_history / get_user_risk_summary 作为工具交给模型自主按需调用。'),
+        aiContextChunked: Schema.boolean().default(true).description('启用双水位块级裁剪 + 稳定 seq 索引：未达高水位不裁头部以吃满模型前缀缓存，满载时按话题/时间断点整块归档写记忆。'),
+        aiDailyGroupTokenLimit: Schema.natural().default(0).description('单群每日 Token 硬上限（0 表示不限；超额后自动降级为无工具单轮回复与纯本地规则审核）。'),
     }).description('AI 回复'),
     Schema.object({
         allowedUserIds: Schema.array(String).role('table').default([]).description('允许直接使用群管理命令的账号 ID 白名单。命中即通过，不再校验群内角色。'),
