@@ -27,6 +27,8 @@ export interface ToolTraceEntry {
     ok: boolean;
     durationMs: number;
     resultChars: number;
+    /** 工具返回的前缀摘要（≤260字，供跨轮工作记忆提炼链接与结论） */
+    resultSnippet?: string;
     error?: string;
 }
 export interface ToolLoopOptions {

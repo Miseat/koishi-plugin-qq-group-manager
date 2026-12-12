@@ -93,4 +93,31 @@ export declare class BuiltinAgentStore {
         status?: string;
         limit?: number;
     }): any[];
+    /** 无 sqlite 兜底：记录反思记忆（带 source=reflection 与防重写指纹检查） */
+    addReflection(entry: {
+        groupId: string;
+        category?: string;
+        label?: string;
+        content: string;
+        trigger?: string;
+    }): any | null;
+    listReflections(opts?: {
+        groupId?: string;
+        includeInactive?: boolean;
+        limit?: number;
+    }): any[];
+    rejectReflection(id: number | string, opts?: {
+        operator?: string;
+    }): {
+        ok: boolean;
+        id?: number;
+        error?: string;
+    };
+    restoreReflection(id: number | string, opts?: {
+        operator?: string;
+    }): {
+        ok: boolean;
+        id?: number;
+        error?: string;
+    };
 }

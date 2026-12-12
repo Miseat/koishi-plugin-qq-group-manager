@@ -2,6 +2,20 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 2.0.0-5fix（实验预发布）
+
+### 优化与修复
+
+- **修复 KV Cache 前缀击穿（Issue #8）**：
+  - 块级裁剪模式（`aiContextChunked=true`）不再在历史消息行首拼接每轮波动的 `pools.tags`（保留 `toneHint`/`topicLine` 于 `user` 尾部）；
+  - 将 `groupId`、`allowPass`、`adminToolsEnabled` 全部移出 `system` 前缀放到 `user` 尾部，实现跨群、跨轮静态 `system` 前缀共享；
+  - `idleTopic` 暖场复用与 `reply` 一致的静态 `system` 前缀，直接命中 KV Cache。
+- **跨轮对话线程（Working Memory）**：
+  - `GroupState` 新增 `thread`（每群最多 3 条、30 分钟 TTL，随 `qqgm-ai-state.json` 持久化），自动提炼上轮工具结论/URL 与未完事项并注入 `user` 尾部 `【当前语境】`。
+- **对话反思 + 防自我污染护栏 + 双向恢复（Issue #9）**：
+  - 新增 `detectDialogueReflectionSignal` / `reflectOnDialogue`：仅在用户明确纠正或 `<pass/>` 后 60s 内同用户追问时异步触发，正常闲聊/纯表情不触发；
+  - 所有反思记忆强制标记 `source='reflection'`、检索权重低于人工录入；`BuiltinAgentStore` 新增 `addReflection` / `listReflections` / `rejectReflection` / `restoreReflection`，支持一键撤销（禁重写）与反向恢复。
+
 ## 2.0.0-4（实验预发布）
 
 ### 新增

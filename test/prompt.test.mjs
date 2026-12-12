@@ -76,14 +76,15 @@ test('机器人自己的历史发言显示为「你」', () => {
   assert.match(user, /MeowBot\(你#9999\): 我说的是明天下午/);
 });
 
-test('允许 pass 时系统提示包含 pass 规则，点名时不包含', () => {
+test('允许 pass 时 user 尾段包含 pass 规则，且 system 前缀跨群/跨模式保持字节级一致', () => {
   const passPrompt = buildReplyPrompt(input({ allowPass: true }));
-  assert.match(passPrompt.system, new RegExp(PASS_TOKEN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-  assert.match(passPrompt.user, /不该接话/);
+  assert.match(passPrompt.user, new RegExp(PASS_TOKEN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.match(passPrompt.user, /不需要你接话/);
 
-  const mentionPrompt = buildReplyPrompt(input({ allowPass: false, mention: true }));
-  assert.match(mentionPrompt.system, /必须回应/);
-  assert.doesNotMatch(mentionPrompt.system, /只输出 <pass\/>/);
+  const mentionPrompt = buildReplyPrompt(input({ allowPass: false, mention: true, groupId: '999999' }));
+  assert.match(mentionPrompt.user, /必须回应/);
+  assert.doesNotMatch(mentionPrompt.user, /只输出 <pass\/>/);
+  assert.equal(passPrompt.system, mentionPrompt.system, '跨群与 allowPass 切换时 system 静态前缀应完全一致');
 });
 
 test('记忆只在传入时出现，并明确允许忽略', () => {
@@ -95,11 +96,11 @@ test('记忆只在传入时出现，并明确允许忽略', () => {
   assert.match(withMemory.user, /不相关就必须忽略/);
 });
 
-test('外部风格段插在规则之后、pass 规则之前', () => {
+test('外部风格段插在静态规则之后，且与规则冲突时以规则为准', () => {
   const { system } = buildReplyPrompt(input({ styleSections: ['STYLE_MARKER'] }));
   assert.match(system, /【说话风格】/);
   assert.match(system, /STYLE_MARKER/);
-  assert.ok(system.indexOf('STYLE_MARKER') < system.indexOf('<pass/>'), 'pass 规则应在风格段之后');
+  assert.ok(system.indexOf('必须遵守') < system.indexOf('STYLE_MARKER'), '风格段应在基础规则之后');
   assert.match(system, /与上面的规则冲突时，以上面的规则为准/);
 });
 

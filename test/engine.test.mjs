@@ -450,7 +450,7 @@ test('空闲话题带风格段并返回清洗后的文本', async () => {
   engine.hooks.registerPromptSection(() => 'STYLE_SECTION');
   const text = await engine.idleTopic('1103369527');
   assert.equal(text, '今天谁还在摸鱼');
-  assert.match(provider.calls[0].system, /主动抛/);
+  assert.match(provider.calls[0].user, /主动抛/);
   assert.match(provider.calls[0].system, /STYLE_SECTION/);
 });
 

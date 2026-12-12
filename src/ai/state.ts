@@ -51,6 +51,25 @@ export interface FollowupState {
   lastText: string;
 }
 
+export interface WorkingThreadEntry {
+  /** 类型：tool（工具检索结论/链接）| pending（本轮承诺/未完事项） */
+  kind: 'tool' | 'pending';
+  /** 关联触发人 QQ 号（可选） */
+  userId?: string;
+  /** 精炼摘要（≤140字） */
+  summary: string;
+  /** 顺手提取的关键 URL（最多 2 条） */
+  urls?: string[];
+  at: number;
+  expiresAt: number;
+}
+
+export interface LastPassRecord {
+  userId: string;
+  text: string;
+  at: number;
+}
+
 export class GroupState {
   records: ChatRecord[] = [];
   /** 自上次"完整考虑"（真正调用了模型）以来累计的消息数 */
@@ -64,6 +83,10 @@ export class GroupState {
   nextLocalSeq = 1;
   inFlight = false;
   followup: FollowupState | null = null;
+  /** 跨轮对话线程工作记忆（持久化到 qqgm-ai-state.json，每群最多 3 条，TTL 30min） */
+  thread: WorkingThreadEntry[] = [];
+  /** 最近一次 <pass/> 放弃接话记录（用于检测 60s 内用户追问，驱动对话反思） */
+  lastPass: LastPassRecord | null = null;
   seen = new Map<string, number>();
 
   /** 挤压上下文，返回被挤出的消息（按时间先后）。 */
@@ -160,6 +183,40 @@ export class GroupState {
       }
     }
     return evicted;
+  }
+
+  /** 写入一条跨轮工作记忆（自动去重、裁剪过期项，最多保留 maxItems 条） */
+  pushThreadEntry(entry: WorkingThreadEntry, maxItems = 3): void {
+    const summary = String(entry?.summary || '').trim().slice(0, 140);
+    if (!summary) return;
+    const now = Number(entry.at) || Date.now();
+    const expiresAt = Number(entry.expiresAt) || (now + 30 * 60_000);
+    const urls = Array.isArray(entry.urls)
+      ? Array.from(new Set(entry.urls.map((u) => String(u || '').trim()).filter(Boolean))).slice(0, 2)
+      : undefined;
+    const clean: WorkingThreadEntry = {
+      kind: entry.kind === 'pending' ? 'pending' : 'tool',
+      userId: entry.userId ? String(entry.userId) : undefined,
+      summary,
+      urls: urls?.length ? urls : undefined,
+      at: now,
+      expiresAt,
+    };
+    this.thread = this.thread.filter((it) => Number(it.expiresAt) > now && it.summary !== clean.summary);
+    this.thread.push(clean);
+    if (this.thread.length > maxItems) {
+      this.thread = this.thread.slice(-maxItems);
+    }
+  }
+
+  /** 返回当前未过期的跨轮工作记忆（渲染为紧凑单行提示，放 user 尾部不破坏前缀缓存） */
+  activeThreadNotes(now = Date.now(), maxItems = 3): string[] {
+    this.thread = this.thread.filter((it) => Number(it.expiresAt) > now);
+    return this.thread.slice(-maxItems).map((it) => {
+      const tag = it.kind === 'pending' ? '未完事项' : '上轮工具结论';
+      const urlPart = it.urls?.length ? `（链接：${it.urls.join(' , ')}）` : '';
+      return `${tag}：${it.summary}${urlPart}`;
+    });
   }
 
   /** 事件去重：同一 messageId 15 秒内只处理一次 */

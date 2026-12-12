@@ -36,6 +36,8 @@ export interface PromptInput {
     /** 当前这条的语气/话题提示（内部使用，不要照抄） */
     toneHint?: string;
     topicLine?: string;
+    /** 跨轮对话线程记忆（上一轮查过的链接/工具结论/未完事项），放 user 尾部不破坏前缀缓存 */
+    threadNotes?: string[];
 }
 export declare const PASS_TOKEN = "<pass/>";
 export declare const DYNAMIC_STYLE_MARKER = "<!--qqgm:dynamic-->";

@@ -30,7 +30,7 @@ import {
   normalizeMemoryCategory,
 } from './learn';
 import { decideTrigger } from './trigger';
-import { buildReplyPrompt, buildUserPrompt, renderRecordLine } from './prompt';
+import { buildReplyPrompt, buildSystemPrompt, buildUserPrompt, renderRecordLine } from './prompt';
 import { ChatProvider } from './provider';
 import { pickImages, resolveImages } from './vision';
 import { selectMemoryBlocks, splitMemoryBlocks, tokenizeForMatch } from './memory';
@@ -50,6 +50,11 @@ import { runToolLoop } from './tools/loop';
 import { detectUnverifiedActionClaim } from './agent/action-guard';
 import { classifyIntent } from './agent/intent-router';
 import { GroupBudgetGuard } from './agent/budget-guard';
+import {
+  detectDialogueReflectionSignal,
+  reflectOnDialogue,
+  ReflectionRateLimiter,
+} from './agent/reflection';
 import {
   createAgentMemoryTools,
   extractTopicCandidate,
@@ -221,6 +226,8 @@ export class AiEngine {
   private persistTimer: any = null;
   /** 按群日预算硬上限守护 */
   readonly budgetGuard = new GroupBudgetGuard();
+  /** 对话反思限流器（每群每小时最多 6 次） */
+  private readonly dialogueReflectionLimiter = new ReflectionRateLimiter(6);
 
   constructor(host: AiHost, deps: AiDeps = {}) {
     this.host = host;
@@ -349,6 +356,13 @@ export class AiEngine {
       if (followup && Number(followup.expiresAt) > now && typeof followup.userId === 'string') {
         st.followup = followup as FollowupState;
       }
+      if (Array.isArray(item.thread)) {
+        for (const entry of item.thread) {
+          if (entry && Number(entry.expiresAt) > now && typeof entry.summary === 'string') {
+            st.pushThreadEntry(entry);
+          }
+        }
+      }
       st.records = (Array.isArray(item.records) ? item.records : [])
         .map((record: any) => this.reviveRecord(record))
         .filter((record: ChatRecord | null): record is ChatRecord => !!record)
@@ -422,6 +436,7 @@ export class AiEngine {
         lastCooldownNoticeAt: st.lastCooldownNoticeAt,
         randomBoost: st.randomBoost,
         followup: st.followup,
+        thread: st.thread.filter((it) => Number(it.expiresAt) > this.now()),
         records: st.records.map((record) => this.slimRecord(record)),
       };
     }
@@ -1423,6 +1438,9 @@ export class AiEngine {
     // 语义判断交给模型：窗口内同用户的普通消息直接进入生成，由模型决定接不接
     const followup = !!followupState;
 
+    // 低成本对话反思触发检测（异步执行，绝不阻塞当前回复）
+    this.maybeTriggerDialogueReflection(session, state, record, mention, followup);
+
     const threshold = Math.max(1, Number(this.setting(session, 'aiMessageThreshold') ?? 15));
     const decision = decideTrigger({
       mode: (this.setting(session, 'aiReplyMode') || 'hybrid') as any,
@@ -1560,9 +1578,10 @@ export class AiEngine {
         webSearchEnabled: effectiveSearchToolsEnabled,
         adminToolsEnabled: adminTools.length > 0,
         agenticMemoryEnabled,
-        tags: pools?.tags,
+        tags: useChunkedPrefix ? undefined : pools?.tags,
         toneHint: pools?.toneHint,
         topicLine: pools?.topicLine,
+        threadNotes: state.activeThreadNotes(this.now()),
       };
 
       const prompt = buildReplyPrompt(promptInput);
@@ -1687,6 +1706,7 @@ export class AiEngine {
       }
       if (!raw || PASS_RE.test(raw)) {
         if (followup) state.followup = null;
+        state.lastPass = { userId: String(record.userId || ''), text: String(record.text || '').slice(0, 120), at: this.now() };
         this.resetActiveCounter(state, mention, followup);
         this.log('ai-pass', {
           by: 'model',
@@ -1700,6 +1720,7 @@ export class AiEngine {
       const parsed = parseReplyTarget(raw);
       if (!parsed.text || PASS_RE.test(parsed.text)) {
         if (followup) state.followup = null;
+        state.lastPass = { userId: String(record.userId || ''), text: String(record.text || '').slice(0, 120), at: this.now() };
         this.resetActiveCounter(state, mention, followup);
         this.log('ai-pass', {
           by: 'model',
@@ -1840,6 +1861,8 @@ export class AiEngine {
 
       if (mention) this.startFollowup(state, record);
       else if (followup && state.followup) this.bumpFollowup(state, record);
+      this.recordWorkingThread(state, record, finalText, Array.isArray(finalResult?.traces) ? finalResult.traces : []);
+      this.schedulePersist();
 
       this.log('ai-reply', {
         ok: true,
@@ -1866,6 +1889,124 @@ export class AiEngine {
       state.inFlight = false;
       this.schedulePersist();
     }
+  }
+
+  /** 提炼本轮工具结论/链接与未完事项写入跨轮对话线程（放 user 尾部，不破坏前缀缓存） */
+  private recordWorkingThread(state: GroupState, record: ChatRecord, replyText: string, traces: any[]): void {
+    const now = this.now();
+    const expiresAt = now + 30 * 60_000;
+    const usefulTools = new Set(['web_search', 'read_webpage', 'search_memory', 'search_history', 'get_user_risk_summary']);
+    const hitTraces = (traces || []).filter((t) => t && t.ok && usefulTools.has(String(t.name || '')));
+    if (hitTraces.length) {
+      const urls: string[] = [];
+      const parts: string[] = [];
+      for (const t of hitTraces.slice(-2)) {
+        const raw = `${JSON.stringify(t.args || {})} ${String(t.resultSnippet || '')}`;
+        for (const m of raw.match(/https?:\/\/[^\s"'<>)\]}]+/g) || []) {
+          if (urls.length < 2 && !urls.includes(m)) urls.push(m);
+        }
+        const argHint = String(t.args?.query || t.args?.url || t.args?.topic || '').trim().slice(0, 40);
+        const snippet = String(t.resultSnippet || '').replace(/\s+/g, ' ').trim().slice(0, 70);
+        parts.push(`${t.name}(${argHint || '检索'})→${snippet || '已完成'}`);
+      }
+      if (parts.length) {
+        state.pushThreadEntry({
+          kind: 'tool',
+          userId: record.userId,
+          summary: parts.join('；').slice(0, 140),
+          urls,
+          at: now,
+          expiresAt,
+        });
+      }
+    }
+    const cleanReplyText = String(replyText || '').trim();
+    if (/(等下|稍后|下一步|要不要继续|需要我再|我给你找|发给你|先看这个|还有个)/.test(cleanReplyText)) {
+      const urls = (cleanReplyText.match(/https?:\/\/[^\s"'<>)\]}]+/g) || []).slice(0, 2);
+      state.pushThreadEntry({
+        kind: 'pending',
+        userId: record.userId,
+        summary: `回复「${truncate(cleanReplyText, 90)}」`,
+        urls,
+        at: now,
+        expiresAt,
+      });
+    }
+  }
+
+  /** 对话纠错/误跳过追问异步反思：带限流、source=reflection 隔离与防重写护栏 */
+  private maybeTriggerDialogueReflection(
+    session: any,
+    state: GroupState,
+    record: ChatRecord,
+    mention: boolean,
+    followup: boolean,
+  ): void {
+    const groupId = String(session?.guildId || '');
+    if (!groupId) return;
+    const lastBot = [...state.records].reverse().find((r) => r.self && r.text)?.text || '';
+    const quotedBotReply = record.quote?.userId && record.quote.userId === String(session?.selfId || '')
+      ? record.quote.text
+      : (record.quote?.name && record.quote.name === this.selfName ? record.quote.text : '');
+    const signal = detectDialogueReflectionSignal({
+      text: record.text,
+      userId: record.userId,
+      mention,
+      followup,
+      quotedBotReply,
+      lastBotReply: lastBot,
+      lastPass: state.lastPass,
+      now: this.now(),
+    });
+    if (!signal) return;
+    if (signal.trigger === 'pass_followup') state.lastPass = null;
+    if (!this.dialogueReflectionLimiter.allow(groupId, this.now())) return;
+
+    void (async () => {
+      try {
+        const res = await reflectOnDialogue(
+          (req) => this.callModel(req, { kind: 'reflection', groupId, trigger: signal.trigger }),
+          { groupId, signal, model: String(this.config.aiMemoryModel || this.config.aiModel || '') || undefined },
+        );
+        if (!res.ok || !res.shouldRemember || !res.note) return;
+        const scope = typeof (this.host as any).memoryScopeOf === 'function'
+          ? (this.host as any).memoryScopeOf(session)
+          : { kind: 'group', id: groupId };
+        const qqgmDb = typeof (this.host as any).getQqgmDb === 'function' ? (this.host as any).getQqgmDb() : null;
+        const label = `对话反思 · ${res.category}`;
+        if (qqgmDb?.memory?.add) {
+          // 若同分类下已有被纠正的旧反思，先软失效
+          try {
+            qqgmDb.memory.supersedeSimilar?.(scope, res.note, { category: res.category, threshold: 0.56 });
+          } catch { /* ignore */ }
+          const added = qqgmDb.memory.add(scope, {
+            content: res.note,
+            label,
+            category: res.category,
+            confidence: 0.65,
+            source: 'reflection',
+          });
+          if (!added) return;
+        } else {
+          const agentStore = typeof (this.host as any).getAgentStore === 'function'
+            ? (this.host as any).getAgentStore()
+            : null;
+          const added = agentStore?.addReflection?.({
+            groupId,
+            category: res.category,
+            label,
+            content: res.note,
+            trigger: signal.trigger,
+          });
+          if (!added) return;
+        }
+        this.emit('memory.updated', { groupId, source: 'reflection', trigger: signal.trigger });
+        this.emit('agent.updated', { groupId, source: 'reflection', trigger: signal.trigger });
+        this.host.logger?.info?.(`[agent-reflection] 对话反思已沉淀(${signal.trigger}) guild=${groupId}: ${res.note}`);
+      } catch (err: any) {
+        this.host.logger?.warn?.(`[agent-reflection] 对话反思异常: ${String(err?.message || err)}`);
+      }
+    })();
   }
 
   /** 发事件到 SDK 总线；监听器异常不能影响回复。 */
@@ -2018,11 +2159,29 @@ export class AiEngine {
     }
 
     const nowText = formatNowText(new Date(this.now()));
-    const system = [
-      `你是 QQ 群 ${groupId} 里的一个普通成员。`,
-      personaOverride || this.personaPrompt,
-      `现在是 ${nowText}。`,
-      '群里已经很久没人说话了。主动抛一个轻松、具体、能接话的话题，一句话。',
+    // 复用与 reply 完全一致的静态跨群 system 前缀，直接命中已有 KV Cache
+    const searchToolsEnabled = this.config.aiWebSearchEnabled !== false
+      && String(this.config.aiWebSearchMode || 'auto') !== 'off';
+    const agenticMemoryEnabled = this.config.aiAgenticMemoryEnabled !== false
+      && (this.config.enableMemory !== false || typeof (this.host as any).getAgentStore === 'function');
+    const idleSystem = buildSystemPrompt({
+      selfName: this.selfName,
+      persona: personaOverride || this.personaPrompt,
+      groupId,
+      records: [],
+      current: { id: 'idle', userId: '', name: '', text: '', images: [], mentions: [], atBot: false, self: false, at: this.now() },
+      mention: false,
+      followup: false,
+      allowPass: false,
+      memories: [],
+      maxReplyChars: this.maxReplyChars,
+      styleSections: sections,
+      webSearchEnabled: searchToolsEnabled,
+      agenticMemoryEnabled,
+    });
+    const idleUser = [
+      `【暖场任务】当前群号：${groupId}；现在是 ${nowText}。`,
+      '群里已经很久没人说话了。请主动抛一个轻松、具体、能接话的话题，一句话。',
       contextText ? `${contextLabel}\n${contextText}` : '',
       memories.length ? `【相关记忆】\n${memories.map((item) => `- ${item}`).join('\n')}` : '',
       searchSection,
@@ -2031,11 +2190,11 @@ export class AiEngine {
       '- 不要提与现在时间、季节不符的内容（按上面给出的日期判断，不要凭印象说夏天/冬天）；',
       '- 联网结果只在确实相关时参考，不相关就忽略，不要编造新闻；',
       '- 不要问“在吗”，不要提“很久没人说话”，不要自我介绍；',
-      ...sections,
+      '现在只输出一条主动话题正文。',
     ].filter(Boolean).join('\n');
     const result = await this.callModel({
-      system,
-      user: '现在发一条主动话题。',
+      system: idleSystem,
+      user: idleUser,
       temperature: Number(this.config.aiTemperature ?? 0.8),
       maxTokens: Math.min(300, Number(this.config.aiMaxOutputTokens ?? 400)),
     }, { kind: 'idle', groupId, trigger: 'idle' });

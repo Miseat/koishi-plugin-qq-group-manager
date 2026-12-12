@@ -221,8 +221,9 @@ test('Agentic Memory 工具：search_memory / search_history / get_user_risk_sum
 
     const thin = selectThinBaselineMemories(rawDoc.split(/\n---\n/).map((text) => ({ text })));
     assert.equal(thin.length, 2);
-    assert.match(thin[0], /正常开黑调侃/);
-    assert.match(thin[1], /刷单广告/);
+    // 防自我污染：人工/群规优先级高于反思记忆
+    assert.match(thin[0], /刷单广告/);
+    assert.match(thin[1], /正常开黑调侃/);
 
     const tools = createAgentMemoryTools({
       groupId: '10001',
@@ -350,4 +351,96 @@ test('v2.0.0-4: 双水位块级裁剪（自然断点/话题边界对齐 + 字符
   }, { highWatermark: 20, lowWatermark: 12, maxChars: 500 });
   assert.ok(evictedBig.length > 0);
   assert.equal(st.records.length, 4);
+});
+
+test('v2.0.0-5: 跨轮对话线程 Working Memory + 对话反思触发与防重写护栏', async () => {
+  const { detectDialogueReflectionSignal } = await import('../lib/ai/agent/reflection.js');
+
+  // 1. Working Memory 写入、去重、过期清理与 user 尾部注入（不破坏 system 前缀）
+  const st = new GroupState();
+  const now = Date.now();
+  st.pushThreadEntry({
+    kind: 'tool',
+    userId: 'u1',
+    summary: 'web_search(Koishi文档)→找到官方文档',
+    urls: ['https://koishi.chat'],
+    at: now,
+    expiresAt: now + 30 * 60_000,
+  });
+  st.pushThreadEntry({
+    kind: 'pending',
+    userId: 'u1',
+    summary: '回复「要不要继续帮你部署？」',
+    at: now,
+    expiresAt: now + 30 * 60_000,
+  });
+  const notes = st.activeThreadNotes(now);
+  assert.equal(notes.length, 2);
+  assert.match(notes[0], /https:\/\/koishi\.chat/);
+
+  const pWithThread = buildReplyPrompt({
+    selfName: 'bot',
+    persona: '测试',
+    groupId: '10001',
+    records: [],
+    current: { id: 'c1', userId: 'u1', name: '小明', role: 'member', text: '刚那个链接再发一下', images: [], mentions: [], atBot: true, self: false, at: now },
+    mention: true,
+    followup: false,
+    allowPass: false,
+    memories: [],
+    maxReplyChars: 80,
+    threadNotes: notes,
+  });
+  const pNoThread = buildReplyPrompt({
+    selfName: 'bot',
+    persona: '测试',
+    groupId: '20002',
+    records: [],
+    current: { id: 'c2', userId: 'u2', name: '小红', role: 'member', text: '在吗', images: [], mentions: [], atBot: false, self: false, at: now },
+    mention: false,
+    followup: false,
+    allowPass: true,
+    memories: [],
+    maxReplyChars: 80,
+  });
+  assert.equal(pWithThread.system, pNoThread.system);
+  assert.match(pWithThread.user, /\[跨轮线程\].*koishi\.chat/);
+
+  // 2. 对话反思触发信号：正常闲聊/纯表情不触发；明确纠正与 pass 后追问触发
+  assert.equal(detectDialogueReflectionSignal({ text: '哈哈哈', userId: 'u1', followup: true, lastBotReply: '你好' }), null);
+  assert.equal(detectDialogueReflectionSignal({ text: '[表情:笑]', userId: 'u1', followup: true, lastBotReply: '你好' }), null);
+  const sig1 = detectDialogueReflectionSignal({
+    text: '不对，我不是这个意思，我说的是另一个工具',
+    userId: 'u1',
+    followup: true,
+    lastBotReply: '你说的是 Docker 吧',
+    now,
+  });
+  assert.equal(sig1?.trigger, 'user_correction');
+
+  const sig2 = detectDialogueReflectionSignal({
+    text: '咋不回我呀？',
+    userId: 'u1',
+    lastPass: { userId: 'u1', text: '明天几点开黑', at: now - 15_000 },
+    now,
+  });
+  assert.equal(sig2?.trigger, 'pass_followup');
+
+  // 3. BuiltinAgentStore 防自我污染护栏：撤销后同类错误总结拒绝再次写入
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qqgm-refl-guard-'));
+  try {
+    const store = new BuiltinAgentStore(tmpDir);
+    const added = store.addReflection({ groupId: '10001', content: '群友提瓦指的是瓦罗兰特不是瓦片' });
+    assert.ok(added && added.source === 'reflection');
+    const rev = store.rejectReflection(added.id, { operator: 'admin' });
+    assert.equal(rev.ok, true);
+    const dup = store.addReflection({ groupId: '10001', content: '群友提瓦指的是瓦罗兰特不是瓦片' });
+    assert.equal(dup, null, '已被驳回的反思不得再次写入');
+    // 反向恢复：1 -> 0 恢复生效并解除禁重写
+    const rest = store.restoreReflection(added.id, { operator: 'admin' });
+    assert.equal(rest.ok, true);
+    assert.equal(store.listReflections({ groupId: '10001' }).find((r) => r.id === added.id)?.active, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

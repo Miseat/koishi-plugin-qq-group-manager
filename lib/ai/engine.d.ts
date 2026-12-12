@@ -86,6 +86,8 @@ export declare class AiEngine {
     private persistTimer;
     /** 按群日预算硬上限守护 */
     readonly budgetGuard: GroupBudgetGuard;
+    /** 对话反思限流器（每群每小时最多 6 次） */
+    private readonly dialogueReflectionLimiter;
     constructor(host: AiHost, deps?: AiDeps);
     /** 持久化文件路径（Koishi 数据目录下） */
     private stateFilePath;
@@ -219,6 +221,10 @@ export declare class AiEngine {
      */
     private sendCooldownNotice;
     handle(session: any): Promise<void>;
+    /** 提炼本轮工具结论/链接与未完事项写入跨轮对话线程（放 user 尾部，不破坏前缀缓存） */
+    private recordWorkingThread;
+    /** 对话纠错/误跳过追问异步反思：带限流、source=reflection 隔离与防重写护栏 */
+    private maybeTriggerDialogueReflection;
     /** 发事件到 SDK 总线；监听器异常不能影响回复。 */
     private emit;
     /**

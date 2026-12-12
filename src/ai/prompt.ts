@@ -41,6 +41,8 @@ export interface PromptInput {
   /** 当前这条的语气/话题提示（内部使用，不要照抄） */
   toneHint?: string;
   topicLine?: string;
+  /** 跨轮对话线程记忆（上一轮查过的链接/工具结论/未完事项），放 user 尾部不破坏前缀缓存 */
+  threadNotes?: string[];
 }
 
 export const PASS_TOKEN = '<pass/>';
@@ -147,8 +149,9 @@ export function renderRecordLine(
 
 export function buildSystemPrompt(input: PromptInput): string {
   const lines: string[] = [];
-  // 1. 绝对静态前缀（同群连续对话字节级一致，最大化命中 DeepSeek / OpenAI 自动前缀缓存）
-  lines.push(`你是 QQ 群 ${input.groupId} 里的一个普通成员，自称「${input.selfName}」。`);
+  // 绝对静态跨群共享前缀（同群/跨群连续对话字节级一致，最大化命中 DeepSeek / OpenAI 自动前缀缓存）
+  // 注意：groupId、allowPass、adminToolsEnabled 等按群/按轮变化的动态段一律放到 user 尾部，避免击穿整段 user 历史缓存。
+  lines.push(`你是 QQ 群里的一个普通成员，自称「${input.selfName}」。`);
   if (input.persona?.trim()) lines.push(input.persona.trim());
   lines.push('');
   lines.push('必须遵守：');
@@ -168,23 +171,6 @@ export function buildSystemPrompt(input: PromptInput): string {
     for (const section of staticParts) lines.push(section);
   }
 
-  // 2. 动态尾段（放在最末尾，确保变化时只影响尾部而不打断前面长段静态前缀缓存）
-  const dynamicTail: string[] = [];
-  if (input.tags?.size) {
-    dynamicTail.push('- 每条消息开头的 [相对日][话题][语气][类型] 是系统内部标注，不是消息内容：不要照抄，也不要提起这些标签。');
-  }
-  if (input.adminToolsEnabled) {
-    dynamicTail.push('- 当前发言人是群主、管理员或插件主人，你拥有受控群管工具：`find_group_member`（按昵称/群名片查真实 QQ 号）、`mute_member`（禁言）、`unmute_member`（解禁）、`delete_message`（撤回指定消息）、`propose_kick`（发起踢人审批）。日常闲聊不要乱用；当对方明确让你禁言、解禁、撤回或踢人时，优先从上下文 `#QQ号` 或 `[id=消息ID]` 取标识，没在上下文里出现就先调 `find_group_member` 查出 QQ 号再执行，不要编造 QQ 号或消息 ID；若管理员引用某条消息让你撤回，必须取被引用内容里「回复 xxx [id=原消息ID]」的 ID，严禁拿管理员本条消息的 ID 去撤；若工具返回协议端 1404 不支持，直接如实转达，不要瞎猜权限不够。');
-  }
-  if (input.allowPass) {
-    dynamicTail.push(`- 如果当前消息不需要你接话（别人在互相聊、已经有人回答、纯刷屏、和你无关），只输出 ${PASS_TOKEN}，不要输出任何其它内容。`);
-  } else {
-    dynamicTail.push('- 当前消息点名了你，必须回应；不要输出 <pass/>。');
-  }
-  if (dynamicTail.length) {
-    lines.push('');
-    for (const item of dynamicTail) lines.push(item);
-  }
   return lines.join('\n');
 }
 
@@ -246,12 +232,20 @@ function buildUserPromptParts(input: PromptInput): UserPromptParts {
   }
 
   const { dynamicParts } = splitStyleSections(input.styleSections);
-  if (input.topicLine || input.toneHint || dynamicParts.length) {
+  const threadNotes = (input.threadNotes || []).map((s) => String(s || '').trim()).filter(Boolean);
+  if (input.groupId || input.topicLine || input.toneHint || dynamicParts.length || threadNotes.length) {
     lines.push('');
     lines.push('【当前语境】（内部判断，不要照抄）');
+    if (input.groupId) lines.push(`- 当前群号：${input.groupId}`);
     if (input.topicLine) lines.push(`- ${input.topicLine}`);
     if (input.toneHint) lines.push(`- ${input.toneHint}`);
+    for (const note of threadNotes) lines.push(`- [跨轮线程] ${note}`);
     for (const dyn of dynamicParts) lines.push(dyn);
+  }
+
+  if (input.adminToolsEnabled) {
+    lines.push('');
+    lines.push('【群管权限】当前发言人是群主、管理员或插件主人，你拥有受控群管工具：`find_group_member`（按昵称/群名片查真实 QQ 号）、`mute_member`（禁言）、`unmute_member`（解禁）、`delete_message`（撤回指定消息）、`propose_kick`（发起踢人审批）。日常闲聊不要乱用；当对方明确让你禁言、解禁、撤回或踢人时，优先从上下文 `#QQ号` 或 `[id=消息ID]` 取标识，没在上下文里出现就先调 `find_group_member` 查出 QQ 号再执行，不要编造 QQ 号或消息 ID；若管理员引用某条消息让你撤回，必须取被引用内容里「回复 xxx [id=原消息ID]」的 ID，严禁拿管理员本条消息的 ID 去撤；若工具返回协议端 1404 不支持，直接如实转达，不要瞎猜权限不够。');
   }
 
   if (input.webSearch?.trim()) {
@@ -276,8 +270,8 @@ function buildUserPromptParts(input: PromptInput): UserPromptParts {
   lines.push('');
   lines.push(
     input.allowPass
-      ? `现在只输出回复正文；如果不该接话，输出 ${PASS_TOKEN}。要指定回复对象时用 <reply to="#索引">正文</reply>。`
-      : '现在只输出一条回复正文。要指定回复对象时用 <reply to="#索引">正文</reply>。',
+      ? `现在只输出回复正文；如果当前消息不需要你接话（别人在互相聊、已经有人回答、纯刷屏、和你无关），只输出 ${PASS_TOKEN}，不要输出任何其它内容。要指定回复对象时用 <reply to="#索引">正文</reply>。`
+      : '当前消息点名了你，必须回应，不要输出 <pass/>；现在只输出一条回复正文。要指定回复对象时用 <reply to="#索引">正文</reply>。',
   );
   return { user: lines.join('\n'), indexMap };
 }

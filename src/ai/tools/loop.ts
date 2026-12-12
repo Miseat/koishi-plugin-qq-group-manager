@@ -101,6 +101,7 @@ async function runSingleTool(
       ok: true,
       durationMs: Date.now() - startedAt,
       resultChars: text.length,
+      resultSnippet: text.slice(0, 260),
     };
     options.onToolExecuted?.(trace);
     return { content: text, trace };
