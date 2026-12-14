@@ -27,8 +27,11 @@ const {
 } = require("./ai/moderation/approval");
 const {
     evaluateModerationWithAi,
+    matchModerationContextNotes,
     shouldScreenWithAi,
 } = require("./ai/moderation/engine");
+const { splitMemoryBlocks } = require("./ai/memory");
+const { memoryBlockBody, memoryBlockCategory } = require("./ai/learn");
 const { computeUserRiskSummary } = require("./ai/agent/risk-feedback");
 const { parseUndoCommand, parseRecallCommand, planRollbackActions } = require("./ai/agent/rollback");
 const { ReflectionRateLimiter, reflectOnRevokedDecision } = require("./ai/agent/reflection");
@@ -4288,6 +4291,7 @@ class QQGroupManagerService extends koishi_1.Service {
             if (!res.ok || !res.shouldRemember || !res.note)
                 return;
             const db = this.getQqgmDb();
+            const store = this.getAgentStore();
             if (db?.memory?.add) {
                 db.memory.add(
                     { kind: 'group', id: groupId },
@@ -4295,10 +4299,19 @@ class QQGroupManagerService extends koishi_1.Service {
                         category: res.category || '防误伤经验',
                         label: `Agent反思 · #${decision.decision_id}`,
                         content: res.note,
+                        source: 'reflection',
                     },
                 );
             }
-            const store = this.getAgentStore();
+            else if (store?.addReflection) {
+                store.addReflection({
+                    groupId,
+                    category: res.category || '防误伤经验',
+                    label: `Agent反思 · #${decision.decision_id}`,
+                    content: res.note,
+                    trigger: 'revoked-decision',
+                });
+            }
             if (store?.addOutcome) {
                 store.addOutcome(decision.decision_id, {
                     type: 'reflected',
@@ -4314,6 +4327,65 @@ class QQGroupManagerService extends koishi_1.Service {
         }).catch((err) => {
             this._logger.warn(`[agent-reflection] 异步反思失败: ${String(err)}`);
         });
+    }
+    /**
+     * 按需收集本群命中当前待审文本的「误判反思 / 群内黑话」记忆（未命中返回 []，常态 +0 token）。
+     */
+    async collectModerationContextNotes(groupId, text) {
+        const gid = String(groupId || '').trim();
+        const query = String(text || '').trim();
+        if (!gid || !query)
+            return [];
+        const candidates = [];
+        try {
+            const db = this.getQqgmDb();
+            if (db?.memory) {
+                if (typeof db.memory.listReflections === 'function') {
+                    const refls = db.memory.listReflections({ groupId: gid, includeInactive: false, limit: 30 }) || [];
+                    for (const r of refls) {
+                        if (r && r.active !== false && r.content) {
+                            candidates.push({ category: r.category, label: r.label, content: r.content, source: 'reflection' });
+                        }
+                    }
+                }
+                if (typeof db.memory.searchHybrid === 'function') {
+                    const hits = db.memory.searchHybrid({ kind: 'group', id: gid }, query, { limit: 6, includeGlobal: true }) || [];
+                    for (const h of hits) {
+                        if (h && h.content) {
+                            candidates.push({ category: h.category, label: h.label, content: h.content, source: h.source });
+                        }
+                    }
+                }
+            }
+            const store = this.getAgentStore();
+            if (store?.listReflections) {
+                const refls = store.listReflections({ groupId: gid, includeInactive: false, limit: 30 }) || [];
+                for (const r of refls) {
+                    if (r && r.active !== false && r.content) {
+                        candidates.push({ category: r.category, label: r.label, content: r.content, source: 'reflection' });
+                    }
+                }
+            }
+            if (!candidates.length && typeof this.readMemoryFile === 'function') {
+                const raw = await this.readMemoryFile({ kind: 'group', id: gid }).catch(() => '');
+                for (const blk of splitMemoryBlocks(String(raw || ''))) {
+                    const body = memoryBlockBody(blk.text);
+                    const cat = memoryBlockCategory(blk.text);
+                    if (body) {
+                        candidates.push({
+                            category: cat,
+                            label: blk.header || '',
+                            content: body,
+                            source: /反思|误判|纠错/.test(blk.text) ? 'reflection' : 'md',
+                        });
+                    }
+                }
+            }
+        }
+        catch (err) {
+            this._logger?.warn?.(`[ai-moderation] 按需读取黑话/反思记忆失败: ${String(err)}`);
+        }
+        return matchModerationContextNotes(query, candidates, { maxItems: 2, maxTotalChars: 120 });
     }
     /** 规则粗筛未命中时的 AI 语义/谐音补漏管控。返回 true 表示已处置，不再走复读/闲聊。 */
     async handleAiModeration(session, policy, extra = {}) {
@@ -4399,7 +4471,11 @@ class QQGroupManagerService extends koishi_1.Service {
             : [];
         const recentContext = recentRecords
             .filter((r) => String(r.id || '') !== String(session.messageId || ''))
-            .map((r) => `${r.name || r.userId}: ${String(r.text || '').slice(0, 100)}`);
+            .map((r) => {
+            const who = `${r.name || '成员'}${r.userId ? `(#${r.userId})` : ''}`;
+            return `${who}: ${String(r.text || '').slice(0, 80)}`;
+        });
+        const contextNotes = await this.collectModerationContextNotes(String(session.guildId), text);
         const prevViolation = this.violationRecords.get(cooldownKey);
         const recentViolationCount = prevViolation ? Number(prevViolation.count || 0) : 0;
         const riskStore = this.getAgentStore();
@@ -4430,6 +4506,7 @@ class QQGroupManagerService extends koishi_1.Service {
                 recentViolationCount,
                 userRiskSummary: riskSummary?.promptText || '',
                 ruleHint: ruleHints.join('；'),
+                contextNotes,
                 maxMuteMinutes: Number(policy.aiModerationMaxMuteMinutes ?? 60),
                 allowDelete: policy.autoDeleteViolation !== false,
                 allowKickPropose: policy.aiModerationAllowKickPropose !== false,

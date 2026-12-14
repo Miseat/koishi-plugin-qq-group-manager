@@ -26,6 +26,8 @@ export interface AiModerationInput {
     userRiskSummary?: string;
     /** 规则粗筛产生的低分疑似提示（如未达阈值但有部分命中，或因白名单放行） */
     ruleHint?: string;
+    /** 按需命中的本群黑话/防误判反思经验（未命中为空，不占常态 token） */
+    contextNotes?: string[];
     maxMuteMinutes: number;
     allowDelete: boolean;
     allowKickPropose: boolean;
@@ -61,4 +63,20 @@ export declare function shouldScreenWithAi(params: {
     screen: boolean;
     reason: string;
 };
+export interface ModerationNoteCandidate {
+    category?: string;
+    label?: string;
+    content: string;
+    source?: string;
+}
+/**
+ * 本地零成本按需匹配「误判反思 / 群内黑话」记忆：
+ * - 优先提取反思/记忆中引号包裹的词条（如 `“粥批”是群内戏称...`），待审消息字面包含即精确命中；
+ * - 其次对反思/黑话/群规类条目做中文 Bigram 相似度匹配（>= 0.20）；
+ * - 最多返回 2 条、总字数 <= 120 字；日常未命中消息返回空数组（+0 token）。
+ */
+export declare function matchModerationContextNotes(text: string, candidates: ModerationNoteCandidate[], options?: {
+    maxItems?: number;
+    maxTotalChars?: number;
+}): string[];
 export declare function evaluateModerationWithAi(caller: ToolChatCaller, input: AiModerationInput): Promise<AiModerationDecision>;
