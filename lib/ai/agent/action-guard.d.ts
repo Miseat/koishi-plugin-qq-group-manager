@@ -7,6 +7,6 @@
 import type { ToolTraceEntry } from '../tools/types';
 export interface UnverifiedClaimResult {
     claimed: boolean;
-    actionKind: 'none' | 'delete' | 'mute' | 'unmute' | 'kick';
+    actionKind: 'none' | 'delete' | 'mute' | 'unmute' | 'kick' | 'memory';
 }
 export declare function detectUnverifiedActionClaim(replyText: string, traces?: ToolTraceEntry[]): UnverifiedClaimResult;

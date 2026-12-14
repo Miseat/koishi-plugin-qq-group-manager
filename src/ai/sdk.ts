@@ -162,8 +162,10 @@ export interface QqgmSdk {
   readonly logger: any;
   /** 复用主插件的模型调用（私聊等附属插件用） */
   chat(request: any): Promise<any>;
-  /** 复用主插件的图片解析链路 */
+  /** 复用主插件的图片解析链路（含引用图片与 get_msg 回查） */
   images(session: any): Promise<string[]>;
+  /** 复用主插件的消息渲染链路（含卡片/小程序、引用原文、合并转发） */
+  renderSession?(session: any): Promise<any>;
   /** 受控回滚一条 Agent 决策（WebUI / 外部插件调用） */
   rollbackDecision(decisionId: string, options?: {
     groupId?: string;
@@ -234,6 +236,13 @@ export class QqgmSdkFacade implements QqgmSdk {
       return Promise.resolve([]);
     }
     return this.current.ai.resolveSessionImages(session);
+  }
+
+  renderSession(session: any): Promise<any> {
+    if (!this.current?.ai || typeof this.current.ai.renderSession !== 'function') {
+      return Promise.resolve(null);
+    }
+    return this.current.ai.renderSession(session);
   }
 
   emit(event: string, payload: any = {}): void {

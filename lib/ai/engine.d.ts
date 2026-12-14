@@ -263,15 +263,31 @@ export declare class AiEngine {
     private webSearch;
     /** 模型自己都说不知道/搜不了时，补一次搜索再重写；只在不认识的问题上多一次调用。 */
     private shouldReviseWithSearch;
+    /** 渲染合并转发里的单条节点正文（支持文本/图片/表情/卡片/嵌套转发，不再一刀切替成 [图片]） */
+    private formatForwardNodeContent;
     /** 读取合并转发的子消息，压成一行行文本；读不到就返回空串。 */
     private readForwards;
     private recentImageRecords;
     private collectImages;
     /**
-     * 供外部插件（qqgm-private）复用：把一条私聊消息里的图片解析成 data URL。
-     * 不做上下文回看，只看当前消息本身。
+     * 供外部插件（qqgm-private）复用：把一条私聊消息（含引用消息）里的图片解析成 data URL。
+     * 支持当前消息图片 + session.quote 图片 + 仅带 messageId 时的 get_msg 回查。
      */
     resolveSessionImages(session: any): Promise<string[]>;
+    /**
+     * 供外部插件（qqgm-private）复用：完整渲染消息正文、卡片/小程序、引用原文与合并转发内容。
+     */
+    renderSession(session: any): Promise<{
+        text: string;
+        plain: string;
+        quoteText: string;
+        quoteWho: string;
+        quoteId: string;
+        forwardText: string;
+        hasImages: boolean;
+        hasQuote: boolean;
+        hasForwards: boolean;
+    }>;
     private platformAllowed;
     private log;
     /** 供指令/调试使用 */

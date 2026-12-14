@@ -2,6 +2,23 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 2.0.0-7（实验预发布）
+
+### 新增与修复（refs #11）
+
+- **QQ 卡片 / 小程序解析（`src/core/text.ts`）**：
+  - 新增通用 `parseCardPayload`，解析 JSON（`meta.detail_1` / `meta.news` / `meta.music` 等）、XML 与 `share` 卡片，提取来源、标题、简介与跳转 URL，渲染为 `[卡片·来源] 标题｜简介｜链接：...`，模型可直接调用 `read_webpage` 读取卡片链接正文或按标题调用 `web_search`；
+  - 同步覆盖引用卡片与合并转发内的卡片节点。
+- **一句话调用整理/归纳记忆工具（`src/ai/engine.ts`、`src/ai/agent/action-guard.ts`）**：
+  - 管理员/群主/插件主人对话工具集新增 `summarize_memory`（立即归纳近期/待归纳消息）与 `organize_memory`（合并压缩同类自动记忆），普通成员绝不挂载；
+  - 防“嘴上执行”护栏 `action-guard.ts` 新增记忆整理未调用拦截，防止模型声称已整理却未执行。
+- **语境智能分析重构（`src/ai/pools.ts`、`src/ai/prompt.ts`）**：
+  - 将静态正则生成的 `toneHint` 从强命令改为弱参考，静态 `system` 前缀新增通读上下文理解真实语境（反讽/玩梗/多轮指代/真实情绪）的规则，不破坏 KV Cache 命中率。
+- **潜在问题修复与私聊 SDK 增强（`src/ai/engine.ts`、`src/ai/runtime.ts`、`src/ai/sdk.ts`）**：
+  - 修复 `renderQuote` 在被引用消息仅带 `id`（常见于引用纯图片）时返回 `undefined` 导致跳过 `get_msg` 回查的问题；
+  - 修复 `readForwards` 仅提取 `text` 段且把所有 CQ 码一律替换成 `[图片]` 的问题；
+  - 升级 `resolveSessionImages` 支持私聊引用图片提取与 `get_msg` 回查；`SDK v1` 与 `qqgmAiRuntime` 新增 `renderSession(session)` 供 `qqgm-private` 复用合并转发、卡片与引用渲染。
+
 ## 2.0.0-6（实验预发布）
 
 ### 安全与稳定性修复（Issue #10）

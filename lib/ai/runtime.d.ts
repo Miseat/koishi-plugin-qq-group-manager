@@ -25,7 +25,9 @@ export declare class AiRuntimeFacade {
     get config(): any;
     get hooks(): AiHookRegistry;
     chat(request: AiRuntimeChatRequest): Promise<any>;
-    /** 把一条消息里的图片解析成 data URL（私聊插件复用主插件的视觉链路） */
+    /** 把一条消息（含引用消息）里的图片解析成 data URL（私聊插件复用主插件的视觉链路） */
     images(session: any): Promise<string[]>;
+    /** 渲染消息正文、卡片/小程序、引用原文与合并转发内容（供私聊等外部插件复用） */
+    renderSession(session: any): Promise<any>;
 }
 export declare function getAiRuntimeFacade(): AiRuntimeFacade;

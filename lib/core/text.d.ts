@@ -43,6 +43,11 @@ export interface RenderedMessage {
     /** 是否是纯图片/表情消息 */
     visualOnly: boolean;
 }
+/**
+ * 解析 QQ 卡片 / 小程序 / 分享链接（JSON / XML / share 元素），
+ * 提取来源、标题、简介与可访问 URL，避免一刀切丢弃为 `[卡片消息]`。
+ */
+export declare function parseCardPayload(raw: string, fallbackAttrs?: Record<string, string>): string;
 declare function truncate(value: string, max: number): string;
 declare function stripTags(content: string): string;
 /**

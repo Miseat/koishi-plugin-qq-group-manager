@@ -36,7 +36,7 @@ import { pickImages, resolveImages } from './vision';
 import { selectMemoryBlocks, splitMemoryBlocks, tokenizeForMatch } from './memory';
 import { selectContext, type MemoryAnchor } from './pools';
 import { NameResolver, MemberIdentity } from '../core/names';
-import { renderMessage, RenderedImage, RenderedQuote, truncate } from '../core/text';
+import { parseCardPayload, renderMessage, RenderedImage, RenderedQuote, truncate } from '../core/text';
 import { findGroupRule } from '../core/group-rule';
 import { AiHookRegistry, AiHookContext } from './hooks';
 import { parseReplyTarget, resolveReplyTarget } from './reply-target';
@@ -1503,8 +1503,33 @@ export class AiEngine {
           + ` tone=${pools.current.tone} topic=${pools.current.topic} type=${pools.current.type}`,
         );
       }
-      const adminTools: ToolDefinition[] = typeof (this.host as any).buildChatAdminTools === 'function'
+      const baseAdminTools: ToolDefinition[] = typeof (this.host as any).buildChatAdminTools === 'function'
         ? await (this.host as any).buildChatAdminTools(session)
+        : [];
+      const adminTools: ToolDefinition[] = baseAdminTools.length > 0
+        ? [
+          ...baseAdminTools,
+          {
+            name: 'summarize_memory',
+            description: '立即把本群尚未归纳或最近的聊天记录总结提炼为长期记忆并写入记忆库。仅在管理员/群主/主人明确要求归纳或总结记忆时调用。',
+            parameters: { type: 'object', properties: {} },
+            timeoutMs: 25000,
+            execute: async () => {
+              const res = await this.learnNow(session);
+              return JSON.stringify(res);
+            },
+          },
+          {
+            name: 'organize_memory',
+            description: '立即整理、合并与压缩本群已有的同类自动记忆（去重瘦身，不动手动录入记忆）。仅在管理员/群主/主人明确要求整理或压缩记忆时调用。',
+            parameters: { type: 'object', properties: {} },
+            timeoutMs: 25000,
+            execute: async () => {
+              const res = await this.organizeNow(session);
+              return JSON.stringify(res);
+            },
+          },
+        ]
         : [];
       const intent = classifyIntent({
         text: record.text,
@@ -1678,7 +1703,7 @@ export class AiEngine {
               trigger: 'action-guard-retry',
             }),
             {
-              system: `${prompt.system}\n\n【强制校验】你刚才的草稿回复声称已执行群管操作，但本轮实际并未调用任何群管工具！请立即调用对应的受控工具（delete_message / mute_member / unmute_member / propose_kick）真正执行，再根据真实工具返回结果作答；若无法执行，必须如实说明，严禁嘴上声称已执行。`,
+              system: `${prompt.system}\n\n【强制校验】你刚才的草稿回复声称已执行管理或记忆维护操作，但本轮实际并未调用任何对应工具！请立即调用对应的受控工具（delete_message / mute_member / unmute_member / propose_kick / summarize_memory / organize_memory）真正执行，再根据真实工具返回结果作答；若无法执行，必须如实说明，严禁嘴上声称已执行。`,
               user: `${prompt.user}\n\n（你刚才未调工具的草稿回复：${raw}）`,
               tools: adminTools,
               toolChoice: 'auto',
@@ -1700,7 +1725,9 @@ export class AiEngine {
           }
           const stillClaimed = detectUnverifiedActionClaim(raw, finalResult.traces || []);
           if (stillClaimed.claimed) {
-            raw = `未实际调用群管工具执行操作（请引用目标消息发送 [recall] 直接撤回，或明确指定目标再试）。`;
+            raw = stillClaimed.actionKind === 'memory'
+              ? '未实际调用记忆整理工具执行操作（请直接发送 [memory] organize 或 [memory] summarize 触发）。'
+              : '未实际调用群管工具执行操作（请引用目标消息发送 [recall] 直接撤回，或明确指定目标再试）。';
           }
         }
       }
@@ -2437,6 +2464,43 @@ export class AiEngine {
     return /(不知道|记不清|记不准|记不牢|不敢乱说|说岔|没法上网|查不了|搜不了|没有联网|无法联网|不确定|不太清楚|分不清|瞎猜)/.test(raw);
   }
 
+  /** 渲染合并转发里的单条节点正文（支持文本/图片/表情/卡片/嵌套转发，不再一刀切替成 [图片]） */
+  private formatForwardNodeContent(node: any): string {
+    if (Array.isArray(node?.message)) {
+      const segs: string[] = [];
+      for (const seg of node.message) {
+        const type = String(seg?.type || '').toLowerCase();
+        const data = seg?.data || {};
+        if (type === 'text') segs.push(String(data.text ?? ''));
+        else if (type === 'image' || type === 'img') segs.push('[图片]');
+        else if (type === 'face' || type === 'mface') segs.push('[表情]');
+        else if (type === 'at') segs.push(`@${String(data.name || data.qq || '某人')}`);
+        else if (type === 'json' || type === 'xml' || type === 'share' || type === 'card') {
+          segs.push(parseCardPayload(String(data.data ?? data.content ?? ''), data));
+        } else if (type === 'forward' || type === 'node') {
+          segs.push('[合并转发]');
+        } else if (type === 'record' || type === 'audio') segs.push('[语音]');
+        else if (type === 'video') segs.push('[视频]');
+        else if (type === 'file') segs.push('[文件]');
+      }
+      return segs.join(' ').replace(/\s+/g, ' ').trim();
+    }
+    let raw = String(node?.content ?? node?.raw_message ?? node?.message ?? '');
+    if (!raw) return '';
+    raw = raw.replace(/\[CQ:(json|xml|share),([^\]]*)\]/gi, (chunk) => {
+      const dataMatch = /(?:^|,)data=([^,\]]+)/i.exec(chunk);
+      let payload = dataMatch ? dataMatch[1] : '';
+      try { payload = decodeURIComponent(payload); } catch { /* ignore */ }
+      return ` ${parseCardPayload(payload)} `;
+    });
+    raw = raw.replace(/\[CQ:image,[^\]]*\]/gi, ' [图片] ');
+    raw = raw.replace(/\[CQ:(?:face|mface|sticker),[^\]]*\]/gi, ' [表情] ');
+    raw = raw.replace(/\[CQ:at,[^\]]*qq=(\d+)[^\]]*\]/gi, ' @$1 ');
+    raw = raw.replace(/\[CQ:(?:forward|node),[^\]]*\]/gi, ' [合并转发] ');
+    raw = raw.replace(/\[CQ:[^\]]+\]/gi, ' ');
+    return raw.replace(/\s+/g, ' ').trim();
+  }
+
   /** 读取合并转发的子消息，压成一行行文本；读不到就返回空串。 */
   private async readForwards(session: any, forwards: any[]): Promise<string> {
     if (this.config.aiReadForwardMessage === false) return '';
@@ -2454,12 +2518,9 @@ export class AiEngine {
           : (Array.isArray(data?.message) ? data.message : (Array.isArray(data) ? data : []));
         for (const node of messages.slice(0, limit)) {
           const sender = String(node?.sender?.card || node?.sender?.nickname || node?.nickname || node?.name || '').trim();
-          const content = Array.isArray(node?.message)
-            ? node.message.filter((seg: any) => seg?.type === 'text').map((seg: any) => String(seg?.data?.text ?? '')).join('')
-            : String(node?.content ?? node?.raw_message ?? node?.message ?? '');
-          const text = content.replace(/\[CQ:[^\]]+\]/g, '[图片]').replace(/\s+/g, ' ').trim();
+          const text = this.formatForwardNodeContent(node);
           if (!text) continue;
-          blocks.push(`${sender ? `${sender}: ` : ''}${truncate(text, 160)}`);
+          blocks.push(`${sender ? `${sender}: ` : ''}${truncate(text, 220)}`);
         }
       } catch (error) {
         this.log('forward', { ok: false, error: String(error) }, session);
@@ -2515,8 +2576,8 @@ export class AiEngine {
   }
 
   /**
-   * 供外部插件（qqgm-private）复用：把一条私聊消息里的图片解析成 data URL。
-   * 不做上下文回看，只看当前消息本身。
+   * 供外部插件（qqgm-private）复用：把一条私聊消息（含引用消息）里的图片解析成 data URL。
+   * 支持当前消息图片 + session.quote 图片 + 仅带 messageId 时的 get_msg 回查。
    */
   async resolveSessionImages(session: any): Promise<string[]> {
     if (this.config.aiEnableImageRecognition === false) return [];
@@ -2528,12 +2589,65 @@ export class AiEngine {
     } catch {
       own = [];
     }
-    if (!own.length) return [];
+    let quoted: RenderedImage[] = [];
+    if (session?.quote) {
+      try {
+        quoted = this.host.extractImages(session.quote) || [];
+      } catch {
+        quoted = [];
+      }
+      const quoteId = String(session.quote?.id ?? session.quote?.messageId ?? session.quote?.message_id ?? '').trim();
+      if (!quoted.length && quoteId && typeof this.host.fetchQuotedImages === 'function') {
+        try {
+          quoted = await this.host.fetchQuotedImages(session, { id: quoteId }) || [];
+        } catch {
+          quoted = [];
+        }
+      }
+    }
+    const items = pickImages(own, quoted, maxCount);
+    if (!items.length) return [];
     return resolveImages(
-      own,
+      items,
       (ref) => this.host.resolveImage(ref, session),
       { maxCount, budgetMs: Number(this.config.aiImageBudgetMs ?? 6000) },
     );
+  }
+
+  /**
+   * 供外部插件（qqgm-private）复用：完整渲染消息正文、卡片/小程序、引用原文与合并转发内容。
+   */
+  async renderSession(session: any): Promise<{
+    text: string;
+    plain: string;
+    quoteText: string;
+    quoteWho: string;
+    quoteId: string;
+    forwardText: string;
+    hasImages: boolean;
+    hasQuote: boolean;
+    hasForwards: boolean;
+  }> {
+    const rendered = await renderMessage(
+      session,
+      async (qq) => String(qq || ''),
+      { selfId: String(session?.bot?.selfId ?? session?.selfId ?? '') },
+    );
+    const forwardText = await this.readForwards(session, rendered.forwards || []);
+    const quoteText = String(rendered.quote?.text || '').trim();
+    const quoteWho = String(rendered.quote?.name || '').trim();
+    const quoteId = String(rendered.quote?.id || '').trim();
+    return {
+      text: rendered.text,
+      plain: rendered.plain,
+      quoteText,
+      quoteWho,
+      quoteId,
+      forwardText,
+      hasImages: rendered.images.length > 0 || Boolean(rendered.quote?.images?.length),
+      hasQuote: Boolean(rendered.quote),
+      hasForwards: rendered.forwards.length > 0 || Boolean(forwardText),
+    };
   }
 
   private platformAllowed(platform: string): boolean {

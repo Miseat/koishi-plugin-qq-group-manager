@@ -73,6 +73,7 @@ const RULE_LINES = [
   '默认只回应【当前消息】；如果要回复的是历史里的某一条，必须用消息索引指定。要称呼别人时用群昵称，不要把 QQ 号或索引写进你的回复里。',
   '每条消息前的 [#数字] 是消息索引，只在本轮有效。要回复某条消息时，用 `<reply to="#数字">正文</reply>` 包住正文；不写就默认回复【当前消息】。索引、QQ 号、消息 id 都不能编造。',
   '先确认当前消息是谁发的，再决定回给谁；不要因为旧消息更相关，就把旧消息当成当前消息。',
+  '先通读【最近消息】完整理解真实语境（谁在和谁说话、是否在延续上一轮话题、是不是反讽/玩梗/阴阳/真生气/认真求助），顺着真实语境自然接话，不要被单个字面词带偏。',
   '方括号里的 #数字 是对方的 QQ 号，是唯一身份标识：昵称可能重复或改动，#号不会。判断"谁是谁"必须看 #号，不要只看昵称。',
   '标着（你）的那条是你自己说过的话。其他任何昵称、其他机器人、以及昵称和你相似的成员都不是你，不要把他们的发言当成自己说的。',
   '不要编造群里没发生过的事；不确定就直接说不确定。',
@@ -158,7 +159,7 @@ export function buildSystemPrompt(input: PromptInput): string {
   for (const rule of RULE_LINES) lines.push(`- ${rule}`);
   lines.push(`- 控制在 ${Math.max(20, input.maxReplyChars)} 个字以内，通常一两句话就够。`);
   if (input.webSearchEnabled) {
-    lines.push('- 你拥有 `web_search`（联网搜索）和 `read_webpage`（读取网页正文）两个工具：日常闲聊或已知常识直接回复，不要无故调工具；遇到时效信息、不确定的事实、结合前文指代需要核实的问题，主动调用 `web_search`；用户给了链接或搜索摘要不够详细时，调用 `read_webpage` 查看正文。若某个网页因防爬虫/登录墙返回 blocked，可改用 `web_search` 搜标题或站外讨论；确实查不到就直说，不要编造，也不要提“工具/抓取/系统提示”。');
+    lines.push('- 你拥有 `web_search`（联网搜索）和 `read_webpage`（读取网页正文）两个工具：日常闲聊或已知常识直接回复，不要无故调工具；遇到时效信息、不确定的事实、结合前文指代需要核实的问题，主动调用 `web_search`；用户给了链接、卡片/小程序里带链接，或搜索摘要不够详细时，调用 `read_webpage` 查看正文；若小程序卡片没有外部网页链接或网页返回 blocked，可按卡片标题/关键词改用 `web_search` 查站外讨论；确实查不到就直说，不要编造，也不要提“工具/抓取/系统提示”。');
   }
   if (input.agenticMemoryEnabled) {
     lines.push('- 你拥有按需记忆与历史检索工具：`search_memory`（查本群长期记忆/群规/约定/误判经验）、`search_history`（查更早的持久化聊天记录）、`get_user_risk_summary`（查成员近 30 天风险与误判记录）。日常闲聊或当前上下文已经够用时不要调用；只有当问题明确涉及过去约定、群友背景、较早聊过的内容或需要核实旧事时，再自主调用，查不到就直说。');
@@ -235,7 +236,7 @@ function buildUserPromptParts(input: PromptInput): UserPromptParts {
   const threadNotes = (input.threadNotes || []).map((s) => String(s || '').trim()).filter(Boolean);
   if (input.groupId || input.topicLine || input.toneHint || dynamicParts.length) {
     lines.push('');
-    lines.push('【当前语境】（内部判断，不要照抄）');
+    lines.push('【当前语境】（轻量启发式参考，非硬指令；以你通读【最近消息】后的真实语境判断为准，不要照抄）');
     if (input.groupId) lines.push(`- 当前群号：${input.groupId}`);
     if (input.topicLine) lines.push(`- ${input.topicLine}`);
     if (input.toneHint) lines.push(`- ${input.toneHint}`);
@@ -249,7 +250,7 @@ function buildUserPromptParts(input: PromptInput): UserPromptParts {
 
   if (input.adminToolsEnabled) {
     lines.push('');
-    lines.push('【群管权限】当前发言人是群主、管理员或插件主人，你拥有受控群管工具：`find_group_member`（按昵称/群名片查真实 QQ 号）、`mute_member`（禁言）、`unmute_member`（解禁）、`delete_message`（撤回指定消息）、`propose_kick`（发起踢人审批）。日常闲聊不要乱用；当对方明确让你禁言、解禁、撤回或踢人时，优先从上下文 `#QQ号` 或 `[id=消息ID]` 取标识，没在上下文里出现就先调 `find_group_member` 查出 QQ 号再执行，不要编造 QQ 号或消息 ID；若管理员引用某条消息让你撤回，必须取被引用内容里「回复 xxx [id=原消息ID]」的 ID，严禁拿管理员本条消息的 ID 去撤；若工具返回协议端 1404 不支持，直接如实转达，不要瞎猜权限不够。');
+    lines.push('【群管与记忆维护权限】当前发言人是群主、管理员或插件主人，你拥有受控工具：`find_group_member`（按昵称/群名片查真实 QQ 号）、`mute_member`（禁言）、`unmute_member`（解禁）、`delete_message`（撤回指定消息）、`propose_kick`（发起踢人审批）、`summarize_memory`（立即归纳近期/待归纳聊天记录到长期记忆）、`organize_memory`（合并压缩同类自动记忆去重）。日常闲聊不要乱用；当对方一句话让你整理/压缩记忆时直接调用 `organize_memory`，让你归纳/总结近期聊天到记忆时直接调用 `summarize_memory`；当对方明确让你禁言、解禁、撤回或踢人时，优先从上下文 `#QQ号` 或 `[id=消息ID]` 取标识，没在上下文里出现就先调 `find_group_member` 查出 QQ 号再执行，不要编造 QQ 号或消息 ID；若管理员引用某条消息让你撤回，必须取被引用内容里「回复 xxx [id=原消息ID]」的 ID，严禁拿管理员本条消息的 ID 去撤；若工具返回协议端 1404 不支持，直接如实转达，不要瞎猜权限不够。');
   }
 
   if (input.webSearch?.trim()) {
