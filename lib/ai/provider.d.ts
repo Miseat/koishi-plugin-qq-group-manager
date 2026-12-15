@@ -49,6 +49,8 @@ export interface ChatRequest {
     timeoutMs?: number;
     /** 覆盖默认 aiModel（例如自动归纳用更便宜的模型） */
     model?: string;
+    /** 后台轻量任务（审核/记忆归纳/反思）关闭推理模型默认高思考链，节省输出思考 token */
+    disableThinking?: boolean;
 }
 export interface ChatResult {
     ok: boolean;
@@ -84,6 +86,8 @@ export declare class ChatProvider {
     private toolsUnsupported;
     /** 推理模型如果在小预算下被截断，记住一个更大的下限，后续不再重复踩坑 */
     private minMaxTokens;
+    /** 不接受 `thinking: { type: 'disabled' }` 参数的 `base|model` 集合，探测一次后自动省略 */
+    private thinkingUnsupportedModels;
     constructor(config: ProviderConfig, logger?: any);
     private get apiKey();
     private get model();

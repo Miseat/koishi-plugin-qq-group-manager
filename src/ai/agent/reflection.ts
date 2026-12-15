@@ -87,8 +87,9 @@ export async function reflectOnRevokedDecision(
       system,
       user,
       temperature: 0.2,
-      maxTokens: 200,
+      maxTokens: 500,
       model: input.model,
+      disableThinking: true,
     });
     if (!res.ok || !res.text) {
       return { ok: false, shouldRemember: false, category: '防误伤经验', note: '', error: res.error || 'empty' };
@@ -211,8 +212,9 @@ export async function reflectOnDialogue(
       system,
       user,
       temperature: 0.2,
-      maxTokens: 180,
+      maxTokens: 500,
       model: input.model,
+      disableThinking: true,
     });
     if (!res.ok || !res.text) {
       return { ok: false, shouldRemember: false, category: '对话纠错', note: '', error: res.error || 'empty' };

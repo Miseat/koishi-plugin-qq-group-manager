@@ -76,6 +76,8 @@ export const Config = Schema.intersect([
         aiModerationAllowKickPropose: Schema.boolean().default(true).description('是否允许 AI 发起踢人审批单（AI 永不直接踢人，需管理员/群主/插件主人审批）。'),
         aiModerationApprovalTtlMinutes: Schema.natural().min(1).max(120).default(10).description('踢人审批单有效期（分钟），超时自动失效。'),
         aiModerationUserCooldownSeconds: Schema.natural().min(0).max(600).default(30).description('同一成员触发 AI 管控后的防连环冷却（秒）。'),
+        aiModerationBatchWindowMs: Schema.natural().min(0).max(30000).default(6000).description('普通纯文本群聊的 AI 管控微攒批窗口（毫秒，默认 6000；满 5 条或到期合并为 1 次调用；带链接/卡片/疑似词仍 0ms 单审；填 0 关闭微攒批）。'),
+        aiBackgroundDisableThinking: Schema.boolean().default(true).description('后台轻量任务（AI 管控 / 记忆自动归纳 / 误判反思）默认关闭推理模型的长思考链，节省输出思考 Token（群聊正常对话不受影响）。'),
     }).description('消息管控'),
     Schema.object({
         enableMemory: Schema.boolean().default(true).description('启用记忆库：群内发送 [memory] 内容 保存，[memory] search 关键词 查询、[memory] delete 关键词 删除，AI 回复可引用。'),

@@ -168,6 +168,7 @@ export async function runToolLoop(
       temperature: options.temperature,
       maxTokens: options.maxTokens,
       model: options.model,
+      disableThinking: options.disableThinking,
     });
 
     mergeUsage(usage, res.usage);
@@ -247,6 +248,7 @@ export async function runToolLoop(
       temperature: options.temperature,
       maxTokens: options.maxTokens,
       model: options.model,
+      disableThinking: options.disableThinking,
     });
     mergeUsage(usage, finalRes.usage);
     if (finalRes.ok) {

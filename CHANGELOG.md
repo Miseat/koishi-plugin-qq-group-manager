@@ -2,6 +2,21 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 2.0.0-9（实验预发布）
+
+### 性能与成本优化（refs #13）
+
+- **AI 管控按群微攒批（Micro-batching，`src/service.js`、`src/ai/moderation/engine.ts`）**：
+  - 带链接/卡片、违禁词部分命中、白名单豁免及明显高危特征消息保持 `0ms` 立即单审；
+  - 普通纯文本群聊（`semantic-review`）按群微攒批（默认 `6s` 窗口或满 `5` 条）合并为 1 次调用批量审核，消除正常闲聊逐条调用放大，同时不增加 `@Bot` 回复前置阻塞延迟；
+  - 管控工具统一支持可选 `target_index`（保持单审/批审 `tools` Schema 字节级一致不破坏 KV Cache），批内若某条违规仅精准处置该条发言人，绝不连坐同批正常发言群友。
+- **管理员工具按意图挂载以保护第 0 字节 KV Cache（`src/ai/engine.ts`、`src/ai/agent/intent-router.ts`）**：
+  - `intent-router` 扩展识别记忆整理/归纳维护指令，仅当发言人具备管理员权限且命中群管或记忆维护意图时才挂载 7 个管理员工具；
+  - 管理员日常闲聊、普通问答与群友共用完全一致的 5 工具前缀，消除管理员与群友交替发言时第 0 字节 `tools` 变化导致的整段 `system` 与历史缓存击穿，每次闲聊同时节省 ~800 工具 Schema tokens。
+- **抑制后台任务思考链空转与反思截断（`src/ai/provider.ts`、`src/ai/engine.ts`、`src/ai/agent/reflection.ts`）**：
+  - `ChatProvider` 支持 `disableThinking`（发送 `thinking: { type: 'disabled' }` 关闭 `deepseek-flash` 等模型默认 `high` 推理思考链；若第三方接口不支持该参数则探测一次后自动省略重试）；
+  - `moderation`、`memory`（归纳/压缩）与 `reflection` 默认开启 `disableThinking`，并将 `reflection` 的 `maxTokens` 提升至 `500` 消除思考链耗尽导致的 `finish_reason=length` 截断。
+
 ## 2.0.0-8（实验预发布）
 
 ### 优化与修复（refs #12）

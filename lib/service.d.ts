@@ -124,6 +124,8 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
     aiModerationCooldown: Map<any, any>;
     aiModerationPending: Map<any, any>;
     aiModerationTimers: Map<any, any>;
+    aiModerationGroupPending: Map<any, any>;
+    aiModerationGroupTimers: Map<any, any>;
     reflectionLimiter: ReflectionRateLimiter;
     builtinAgentStore: BuiltinAgentStore;
     ai: AiEngine;
@@ -719,6 +721,7 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
      * 按需收集本群命中当前待审文本的「误判反思 / 群内黑话」记忆（未命中返回 []，常态 +0 token）。
      */
     collectModerationContextNotes(groupId: any, text: any): Promise<string[]>;
+    flushGroupModerationBatch(groupId: any): Promise<boolean>;
     /** 规则粗筛未命中时的 AI 语义/谐音补漏管控。返回 true 表示已处置，不再走复读/闲聊。 */
     handleAiModeration(session: any, policy: any, extra?: {}): Promise<boolean>;
     /**

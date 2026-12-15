@@ -1024,8 +1024,9 @@ export class AiEngine {
         system: prompt.system,
         user: prompt.user,
         temperature: 0.3,
-        maxTokens: 800,
+        maxTokens: 400,
         model: String(cfg.memoryLearnModel || "").trim() || undefined,
+        disableThinking: cfg.aiBackgroundDisableThinking !== false,
       }, { kind: 'memory', groupId: String(scope.id), trigger: 'summarize' });
       if (!result || !result.ok) {
         this.host.logger?.warn?.(`[memory-learn] 归纳调用失败: ${result && result.error}`);
@@ -1240,6 +1241,7 @@ export class AiEngine {
       temperature: 0.2,
       maxTokens: Math.max(200, Math.min(500, maxChars * 5)),
       model: String(cfg.memoryLearnModel || "").trim() || undefined,
+      disableThinking: cfg.aiBackgroundDisableThinking !== false,
     }, { kind: 'memory', groupId: '', trigger: 'consolidate' });
     if (!result || !result.ok) {
       this.host.logger?.warn?.(`[memory-learn] 压缩调用失败: ${result?.error || "unknown"}`);
@@ -1506,7 +1508,17 @@ export class AiEngine {
       const baseAdminTools: ToolDefinition[] = typeof (this.host as any).buildChatAdminTools === 'function'
         ? await (this.host as any).buildChatAdminTools(session)
         : [];
-      const adminTools: ToolDefinition[] = baseAdminTools.length > 0
+      const isAdmin = baseAdminTools.length > 0;
+      const intent = classifyIntent({
+        text: record.text,
+        mention,
+        followup,
+        isAdmin,
+        hasQuote: Boolean(record.quote?.id || record.quote?.text),
+      });
+      // 仅在管理员且具备群管/记忆维护意图时才挂载 7 个管理员工具，
+      // 避免日常闲聊时 `tools` 列表在 12↔5 之间抖动击穿服务端第 0 字节 KV Cache。
+      const adminTools: ToolDefinition[] = (isAdmin && intent.suggestAdminTools)
         ? [
           ...baseAdminTools,
           {
@@ -1531,13 +1543,6 @@ export class AiEngine {
           },
         ]
         : [];
-      const intent = classifyIntent({
-        text: record.text,
-        mention,
-        followup,
-        isAdmin: adminTools.length > 0,
-        hasQuote: Boolean(record.quote?.text),
-      });
       this.log('agent-intent', {
         intent: intent.intent,
         confidence: intent.confidence,
@@ -1601,7 +1606,7 @@ export class AiEngine {
         styleSections,
         webSearch: '',
         webSearchEnabled: effectiveSearchToolsEnabled,
-        adminToolsEnabled: adminTools.length > 0,
+        adminToolsEnabled: !budget.degraded && adminTools.length > 0,
         agenticMemoryEnabled,
         tags: useChunkedPrefix ? undefined : pools?.tags,
         toneHint: pools?.toneHint,
@@ -1618,7 +1623,7 @@ export class AiEngine {
       const allTools: ToolDefinition[] = [
         ...(effectiveSearchToolsEnabled ? this.buildSearchTools(session) : []),
         ...memoryTools,
-        ...adminTools,
+        ...(!budget.degraded ? adminTools : []),
       ];
       const result = allTools.length
         ? await runToolLoop(

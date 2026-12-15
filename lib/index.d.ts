@@ -97,6 +97,8 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     aiModerationAllowKickPropose: Schema<boolean, boolean>;
     aiModerationApprovalTtlMinutes: Schema<number, number>;
     aiModerationUserCooldownSeconds: Schema<number, number>;
+    aiModerationBatchWindowMs: Schema<number, number>;
+    aiBackgroundDisableThinking: Schema<boolean, boolean>;
 }> | Schemastery.ObjectS<{
     enableMemory: Schema<boolean, boolean>;
     memoryBackend: Schema<"md" | "sqlite", "md" | "sqlite">;
@@ -301,6 +303,8 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     aiModerationAllowKickPropose: boolean;
     aiModerationApprovalTtlMinutes: number;
     aiModerationUserCooldownSeconds: number;
+    aiModerationBatchWindowMs: number;
+    aiBackgroundDisableThinking: boolean;
 } & {
     enableMemory: boolean;
     memoryBackend: "md" | "sqlite";

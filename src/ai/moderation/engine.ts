@@ -17,12 +17,24 @@ export type AiModerationMode = 'hybrid' | 'all';
 
 export type ModerationActionKind = 'none' | 'warn' | 'delete' | 'mute' | 'propose_kick';
 
+export interface ModerationBatchItem {
+  index: number;
+  userId: string;
+  userName: string;
+  messageId: string;
+  text: string;
+  recentViolationCount?: number;
+  userRiskSummary?: string;
+}
+
 export interface AiModerationInput {
   groupId: string;
   userId: string;
   userName: string;
   messageId: string;
   text: string;
+  /** 按群微攒批的多条普通消息（编号 1..N）；传入时一次调用批量审核 */
+  batchItems?: ModerationBatchItem[];
   bannedWords: string[];
   strongKeywords: string[];
   whitelistKeywords: string[];
@@ -42,6 +54,8 @@ export interface AiModerationInput {
   maxTokens?: number;
   model?: string;
   traceId?: string;
+  /** 默认关闭推理模型高思考链，节省后台审核思考 token */
+  disableThinking?: boolean;
 }
 
 export interface AiModerationDecision {
@@ -53,6 +67,8 @@ export interface AiModerationDecision {
   reason: string;
   severity: 'low' | 'medium' | 'high';
   dryRun: boolean;
+  /** 批量送审时命中的违规消息 1-based 编号 */
+  targetIndex?: number;
   error?: string;
 }
 
@@ -175,10 +191,13 @@ function buildModerationSystemPrompt(input: AiModerationInput): string {
 
 function buildModerationUserPrompt(input: AiModerationInput): string {
   const sections: string[] = [];
+  const isMultiBatch = Array.isArray(input.batchItems) && input.batchItems.length > 1;
   sections.push(`群号：${input.groupId}`);
-  sections.push(`发言人：${input.userName}（QQ: ${input.userId}，近期累计违规：${input.recentViolationCount} 次）`);
-  if (input.userRiskSummary) {
-    sections.push(`【历史风险回灌】${input.userRiskSummary}`);
+  if (!isMultiBatch) {
+    sections.push(`发言人：${input.userName}（QQ: ${input.userId}，近期累计违规：${input.recentViolationCount} 次）`);
+    if (input.userRiskSummary) {
+      sections.push(`【历史风险回灌】${input.userRiskSummary}`);
+    }
   }
   if (input.bannedWords.length) {
     sections.push(`【违禁词清单】${input.bannedWords.slice(0, 60).join('、')}`);
@@ -198,7 +217,19 @@ function buildModerationUserPrompt(input: AiModerationInput): string {
   if (input.recentContext.length) {
     sections.push(`【最近上下文】\n${input.recentContext.slice(-8).join('\n')}`);
   }
-  sections.push(`【待审消息】\n${input.text}`);
+  if (isMultiBatch) {
+    const batchLines = input.batchItems!.map((it) => {
+      const risk = it.userRiskSummary ? `，${it.userRiskSummary}` : '';
+      return `[#${it.index}] ${it.userName}（QQ: ${it.userId}，近期违规：${Number(it.recentViolationCount || 0)} 次${risk}）: ${it.text}`;
+    });
+    sections.push([
+      `【待审消息批次（共 ${input.batchItems!.length} 条，编号 #1~#${input.batchItems!.length}）】`,
+      ...batchLines,
+      '批量规则：若整批均为正常群聊，调用一次 `no_action`；若其中某条确实违规，调用对应处置工具并传入 `target_index` 指定该违规消息的编号（严禁连坐同批次正常发言的其他群友）。',
+    ].join('\n'));
+  } else {
+    sections.push(`【待审消息】\n${input.text}`);
+  }
   sections.push('请根据以上信息调用合适的管控工具。');
   return sections.join('\n\n');
 }
@@ -214,7 +245,13 @@ export async function evaluateModerationWithAi(
   let muteMinutes = 0;
   let reason = '';
   let severity: 'low' | 'medium' | 'high' = 'low';
+  let targetIndex: number | undefined;
   let decided = false;
+
+  const recordTargetIndex = (raw: any) => {
+    const n = Math.floor(Number(raw));
+    if (Number.isFinite(n) && n >= 1) targetIndex = n;
+  };
 
   const tools: ToolDefinition[] = [
     {
@@ -243,6 +280,7 @@ export async function evaluateModerationWithAi(
         type: 'object',
         properties: {
           reason: { type: 'string', description: '简短违规理由（展示给群内与监控）' },
+          target_index: { type: 'integer', description: '批量送审时违规消息编号（从 1 开始）；单条送审可省略' },
         },
         required: ['reason'],
       },
@@ -250,6 +288,7 @@ export async function evaluateModerationWithAi(
         if (action === 'none') action = 'warn';
         reason = String(args?.reason || reason || '轻微违规');
         severity = 'low';
+        recordTargetIndex(args?.target_index);
         decided = true;
         return JSON.stringify({ ok: true, recorded: 'warn_member' });
       },
@@ -264,6 +303,7 @@ export async function evaluateModerationWithAi(
         type: 'object',
         properties: {
           reason: { type: 'string', description: '撤回理由' },
+          target_index: { type: 'integer', description: '批量送审时违规消息编号（从 1 开始）；单条送审可省略' },
         },
         required: ['reason'],
       },
@@ -272,6 +312,7 @@ export async function evaluateModerationWithAi(
         if (action === 'none') action = 'delete';
         if (!reason) reason = String(args?.reason || '违规内容');
         if (severity === 'low') severity = 'medium';
+        recordTargetIndex(args?.target_index);
         decided = true;
         return JSON.stringify({ ok: true, recorded: 'delete_message' });
       },
@@ -286,6 +327,7 @@ export async function evaluateModerationWithAi(
       properties: {
         minutes: { type: 'integer', description: `禁言分钟数（1~${maxMute}）` },
         reason: { type: 'string', description: '禁言理由' },
+        target_index: { type: 'integer', description: '批量送审时违规消息编号（从 1 开始）；单条送审可省略' },
       },
       required: ['minutes', 'reason'],
     },
@@ -295,6 +337,7 @@ export async function evaluateModerationWithAi(
       muteMinutes = Math.max(muteMinutes, mins);
       reason = String(args?.reason || reason || '违规发言');
       severity = 'medium';
+      recordTargetIndex(args?.target_index);
       decided = true;
       return JSON.stringify({ ok: true, recorded: 'mute_member', minutes: mins });
     },
@@ -309,6 +352,7 @@ export async function evaluateModerationWithAi(
         properties: {
           reason: { type: 'string', description: '建议踢人的详细理由与证据' },
           severity: { type: 'string', enum: ['medium', 'high'], description: '严重程度' },
+          target_index: { type: 'integer', description: '批量送审时违规消息编号（从 1 开始）；单条送审可省略' },
         },
         required: ['reason'],
       },
@@ -316,6 +360,7 @@ export async function evaluateModerationWithAi(
         action = 'propose_kick';
         reason = String(args?.reason || reason || '严重违规');
         severity = args?.severity === 'medium' ? 'medium' : 'high';
+        recordTargetIndex(args?.target_index);
         decided = true;
         return JSON.stringify({ ok: true, recorded: 'propose_kick' });
       },
@@ -330,6 +375,7 @@ export async function evaluateModerationWithAi(
     temperature: Number(input.temperature ?? 0.2),
     maxTokens: Number(input.maxTokens ?? 300),
     model: input.model,
+    disableThinking: input.disableThinking !== false,
     maxRounds: 1,
     deadlineMs: 9000,
     finalizeOnLimit: false,
@@ -364,5 +410,6 @@ export async function evaluateModerationWithAi(
     reason: reason || (handled ? 'AI 判定违规' : '正常消息'),
     severity,
     dryRun: input.dryRun,
+    targetIndex,
   };
 }

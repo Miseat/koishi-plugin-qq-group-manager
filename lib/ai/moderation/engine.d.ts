@@ -11,12 +11,23 @@
 import type { ToolChatCaller } from '../tools/types';
 export type AiModerationMode = 'hybrid' | 'all';
 export type ModerationActionKind = 'none' | 'warn' | 'delete' | 'mute' | 'propose_kick';
+export interface ModerationBatchItem {
+    index: number;
+    userId: string;
+    userName: string;
+    messageId: string;
+    text: string;
+    recentViolationCount?: number;
+    userRiskSummary?: string;
+}
 export interface AiModerationInput {
     groupId: string;
     userId: string;
     userName: string;
     messageId: string;
     text: string;
+    /** 按群微攒批的多条普通消息（编号 1..N）；传入时一次调用批量审核 */
+    batchItems?: ModerationBatchItem[];
     bannedWords: string[];
     strongKeywords: string[];
     whitelistKeywords: string[];
@@ -36,6 +47,8 @@ export interface AiModerationInput {
     maxTokens?: number;
     model?: string;
     traceId?: string;
+    /** 默认关闭推理模型高思考链，节省后台审核思考 token */
+    disableThinking?: boolean;
 }
 export interface AiModerationDecision {
     ok: boolean;
@@ -46,6 +59,8 @@ export interface AiModerationDecision {
     reason: string;
     severity: 'low' | 'medium' | 'high';
     dryRun: boolean;
+    /** 批量送审时命中的违规消息 1-based 编号 */
+    targetIndex?: number;
     error?: string;
 }
 /**
