@@ -2,6 +2,20 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 2.0.0-10（实验预发布）
+
+### 新增与根治（refs #14）
+
+- **根治 AI 工具调用缺口与按角色稳定分层挂载（`src/ai/engine.ts`、`src/ai/tools/qq-actions.ts`）**：
+  - 取消管理员工具的硬编码正则门控，改为按角色稳定分层挂载，彻底解决「换种自然说法模型就看不到工具」的问题；
+  - 采用聚合精简结构：高频互动与群管保持独立工具（`find_group_member`、`react_message`、`poke_member`、`send_like`、`send_group_notice`、`mute_member`、`unmute_member`、`delete_message`、`propose_kick`），低频查询与扩展群管分别聚合为 `query_group_info`（群信息/公告/精华/禁言榜/龙王/成员详情）与 `manage_group_extra`（全体禁言/设删精华/改群名片/改群名/设头衔）。
+- **支持真正 `@` 某人 / `@全体` 渲染（`src/service.js`、`src/ai/prompt.ts`、`src/ai/tools/qq-actions.ts`）**：
+  - `sendReply` 解析受控标签 `<at qq="QQ号"/>` 与 `<at all/>` 为真正的 `h.at()` 元素；非管理员回复自动剥离 `<at all/>` 防越权。
+- **娱乐设置开关与菜单指令双入口（`src/index.ts`、`src/service.js`、`src/core/guild-actions.ts`）**：
+  - 在「娱乐设置」下新增 `enableFunInteractionTools` 与 `funInteractionCooldownSeconds`，统一控制贴表情/戳一戳/资料卡点赞的 AI 调用与指令调用；
+  - 新增菜单指令 `[member]`、`[groupinfo]`、`[notice]`、`[wholeban]`、`[essence]`、`[card]`、`[groupname]`、`[title]`、`[react]`、`[poke]`、`[like]` 并列入 `[bot]` 菜单，支持指令调用与自然对话双入口；
+  - 扩展 `action-guard.ts` 覆盖发公告、扩展群管与娱乐互动的防嘴上假执行校验。
+
 ## 2.0.0-9（实验预发布）
 
 ### 性能与成本优化（refs #13）

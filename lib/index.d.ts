@@ -128,6 +128,8 @@ export declare const Config: Schema<Schemastery.ObjectS<{
 }> | Schemastery.ObjectS<{
     databaseBackend: Schema<"builtin" | "qqgm-sqlite", "builtin" | "qqgm-sqlite">;
 }> | Schemastery.ObjectS<{
+    enableFunInteractionTools: Schema<boolean, boolean>;
+    funInteractionCooldownSeconds: Schema<number, number>;
     enableSelfGag: Schema<boolean, boolean>;
     enableUnauthorizedMutePunish: Schema<boolean, boolean>;
     unauthorizedMuteAttemptThreshold: Schema<number, number>;
@@ -334,6 +336,8 @@ export declare const Config: Schema<Schemastery.ObjectS<{
 } & {
     databaseBackend: "builtin" | "qqgm-sqlite";
 } & {
+    enableFunInteractionTools: boolean;
+    funInteractionCooldownSeconds: number;
     enableSelfGag: boolean;
     enableUnauthorizedMutePunish: boolean;
     unauthorizedMuteAttemptThreshold: number;

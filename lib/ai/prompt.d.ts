@@ -27,8 +27,14 @@ export interface PromptInput {
     webSearch?: string;
     /** 是否启用联网搜索（用于提示模型正确理解搜索结果） */
     webSearchEnabled?: boolean;
+    /** 是否启用全员只读群信息查询工具（find_group_member / query_group_info） */
+    readToolsEnabled?: boolean;
+    /** 是否启用群娱乐互动工具（react_message / poke_member / send_like） */
+    funToolsEnabled?: boolean;
     /** 当前发言人具备管理员/群主/主人权限时，启用对话群管工具 */
     adminToolsEnabled?: boolean;
+    /** 是否允许在回复中使用 <at all/>（仅管理员对话允许） */
+    allowAtAll?: boolean;
     /** 是否启用 Agentic Memory 自主检索工具（search_memory / search_history / get_user_risk_summary） */
     agenticMemoryEnabled?: boolean;
     /** 消息标签：开启记忆库后由上下文分区生成 */

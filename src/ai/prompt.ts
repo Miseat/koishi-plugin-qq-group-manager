@@ -32,8 +32,14 @@ export interface PromptInput {
   webSearch?: string;
   /** 是否启用联网搜索（用于提示模型正确理解搜索结果） */
   webSearchEnabled?: boolean;
+  /** 是否启用全员只读群信息查询工具（find_group_member / query_group_info） */
+  readToolsEnabled?: boolean;
+  /** 是否启用群娱乐互动工具（react_message / poke_member / send_like） */
+  funToolsEnabled?: boolean;
   /** 当前发言人具备管理员/群主/主人权限时，启用对话群管工具 */
   adminToolsEnabled?: boolean;
+  /** 是否允许在回复中使用 <at all/>（仅管理员对话允许） */
+  allowAtAll?: boolean;
   /** 是否启用 Agentic Memory 自主检索工具（search_memory / search_history / get_user_risk_summary） */
   agenticMemoryEnabled?: boolean;
   /** 消息标签：开启记忆库后由上下文分区生成 */
@@ -164,6 +170,13 @@ export function buildSystemPrompt(input: PromptInput): string {
   if (input.agenticMemoryEnabled) {
     lines.push('- 你拥有按需记忆与历史检索工具：`search_memory`（查本群长期记忆/群规/约定/误判经验）、`search_history`（查更早的持久化聊天记录）、`get_user_risk_summary`（查成员近 30 天风险与误判记录）。日常闲聊或当前上下文已经够用时不要调用；只有当问题明确涉及过去约定、群友背景、较早聊过的内容或需要核实旧事时，再自主调用，查不到就直说。');
   }
+  lines.push('- 需要真正艾特（@）某位群友时，在正文中写 `<at qq="对方QQ号"/>`（QQ 号必须来自上下文 `#QQ号` 或 `find_group_member` 查询结果，严禁编造）；普通称呼直接叫昵称，不要滥用艾特。');
+  if (input.readToolsEnabled) {
+    lines.push('- 你拥有群信息只读查询工具：`find_group_member`（按昵称/群名片查成员真实 QQ 号）和 `query_group_info`（查群基本信息/群公告/精华消息/当前禁言列表/群荣誉龙王/成员详情）。需要艾特某人但不知道 QQ 号，或群友问起公告、精华、禁言榜、龙王、群人数时主动调用。');
+  }
+  if (input.funToolsEnabled) {
+    lines.push('- 群娱乐互动已开启，你拥有互动工具：`react_message`（给消息贴表情回应，可填表情名如赞/爱心/大笑/笑哭/狗头/吃瓜/震惊/666/贴贴或数字 ID）、`poke_member`（戳一戳成员）、`send_like`（给资料卡点赞）。当群友让你贴表情/戳一戳/点赞，或聊天氛围很契合时可自然自主调用；贴表情优先用上下文 `[id=消息ID]`。');
+  }
 
   const { staticParts } = splitStyleSections(input.styleSections);
   if (staticParts.length) {
@@ -250,7 +263,7 @@ function buildUserPromptParts(input: PromptInput): UserPromptParts {
 
   if (input.adminToolsEnabled) {
     lines.push('');
-    lines.push('【群管与记忆维护权限】当前发言人是群主、管理员或插件主人，你拥有受控工具：`find_group_member`（按昵称/群名片查真实 QQ 号）、`mute_member`（禁言）、`unmute_member`（解禁）、`delete_message`（撤回指定消息）、`propose_kick`（发起踢人审批）、`summarize_memory`（立即归纳近期/待归纳聊天记录到长期记忆）、`organize_memory`（合并压缩同类自动记忆去重）。日常闲聊不要乱用；当对方一句话让你整理/压缩记忆时直接调用 `organize_memory`，让你归纳/总结近期聊天到记忆时直接调用 `summarize_memory`；当对方明确让你禁言、解禁、撤回或踢人时，优先从上下文 `#QQ号` 或 `[id=消息ID]` 取标识，没在上下文里出现就先调 `find_group_member` 查出 QQ 号再执行，不要编造 QQ 号或消息 ID；若管理员引用某条消息让你撤回，必须取被引用内容里「回复 xxx [id=原消息ID]」的 ID，严禁拿管理员本条消息的 ID 去撤；若工具返回协议端 1404 不支持，直接如实转达，不要瞎猜权限不够。');
+    lines.push('【群管与记忆维护权限】当前发言人是群主、管理员或插件主人，你拥有受控群管工具：`mute_member`（禁言）、`unmute_member`（解禁）、`delete_message`（撤回指定消息）、`propose_kick`（发起踢人审批）、`send_group_notice`（发布群公告）、`manage_group_extra`（全体禁言开关/设删精华/改群名片/改群名/设专属头衔）、`summarize_memory`（立即归纳近期聊天到长期记忆）、`organize_memory`（合并压缩同类自动记忆去重），且在管理员明确要求时可在正文中使用 `<at all/>` 艾特全体成员。日常闲聊不要乱用；当对方要求执行群管或记忆维护操作时，优先从上下文 `#QQ号` 或 `[id=消息ID]` 取标识，没在上下文里出现就先调 `find_group_member` 查出 QQ 号再执行，不要编造 QQ 号或消息 ID；若管理员引用某条消息让你撤回或设精华，必须取被引用内容里「回复 xxx [id=原消息ID]」的 ID，严禁拿管理员本条消息的 ID；若工具返回协议端 1404 或未开权限组，直接如实转达，不要瞎猜。');
   }
 
   if (input.webSearch?.trim()) {

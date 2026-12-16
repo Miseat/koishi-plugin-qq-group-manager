@@ -80,7 +80,7 @@ export interface AiHost {
   extractImages(session: any): RenderedImage[];
   fetchQuotedImages?(session: any, quote: any): Promise<RenderedImage[]>;
   resolveImage(ref: string, session: any): Promise<string>;
-  sendReply(session: any, text: string, options?: { quoteId?: string }): Promise<void>;
+  sendReply(session: any, text: string, options?: { quoteId?: string; allowAtAll?: boolean }): Promise<void>;
   /** 发送系统提示（不引用、不进入 AI 上下文），用于冷却提示等 */
   sendNotice?(session: any, text: string): Promise<void>;
   /** 写入自动归纳记忆：add = 新条目；remove = 需要被压缩替换掉的旧条目 */
@@ -144,9 +144,10 @@ function usageText(usage: any): string {
   return parts.join(',');
 }
 
-function clipReply(text: string, maxChars: number): string {  const max = Math.max(20, maxChars || 120);
+function clipReply(text: string, maxChars: number): string {
+  const max = Math.max(20, maxChars || 120);
   if (text.length <= max) return text;
-  const slice = text.slice(0, max);
+  const slice = text.slice(0, max).replace(/<at\b[^>]*$/i, '');
   const boundary = Math.max(
     slice.lastIndexOf('。'),
     slice.lastIndexOf('！'),
@@ -1505,6 +1506,15 @@ export class AiEngine {
           + ` tone=${pools.current.tone} topic=${pools.current.topic} type=${pools.current.type}`,
         );
       }
+      const commonToolsBundle = typeof (this.host as any).buildChatCommonTools === 'function'
+        ? await (this.host as any).buildChatCommonTools(session, record)
+        : { tools: [], readToolsEnabled: false, funToolsEnabled: false };
+      const commonTools: ToolDefinition[] = Array.isArray(commonToolsBundle)
+        ? commonToolsBundle
+        : (Array.isArray(commonToolsBundle?.tools) ? commonToolsBundle.tools : []);
+      const readToolsEnabled = Boolean(!Array.isArray(commonToolsBundle) && commonToolsBundle?.readToolsEnabled);
+      const funToolsEnabled = Boolean(!Array.isArray(commonToolsBundle) && commonToolsBundle?.funToolsEnabled);
+
       const baseAdminTools: ToolDefinition[] = typeof (this.host as any).buildChatAdminTools === 'function'
         ? await (this.host as any).buildChatAdminTools(session)
         : [];
@@ -1516,9 +1526,9 @@ export class AiEngine {
         isAdmin,
         hasQuote: Boolean(record.quote?.id || record.quote?.text),
       });
-      // 仅在管理员且具备群管/记忆维护意图时才挂载 7 个管理员工具，
-      // 避免日常闲聊时 `tools` 列表在 12↔5 之间抖动击穿服务端第 0 字节 KV Cache。
-      const adminTools: ToolDefinition[] = (isAdmin && intent.suggestAdminTools)
+      // 按角色稳定分层挂载：群主/管理员/主人对话直接挂载完整管理工具包，
+      // 不再用脆弱的关键词正则门控，既根治「换个说法就找不到工具」，又保持同角色工具列表稳定不抖动。
+      const adminTools: ToolDefinition[] = isAdmin
         ? [
           ...baseAdminTools,
           {
@@ -1606,7 +1616,10 @@ export class AiEngine {
         styleSections,
         webSearch: '',
         webSearchEnabled: effectiveSearchToolsEnabled,
+        readToolsEnabled: !budget.degraded && readToolsEnabled,
+        funToolsEnabled: !budget.degraded && funToolsEnabled,
         adminToolsEnabled: !budget.degraded && adminTools.length > 0,
+        allowAtAll: isAdmin,
         agenticMemoryEnabled,
         tags: useChunkedPrefix ? undefined : pools?.tags,
         toneHint: pools?.toneHint,
@@ -1623,6 +1636,7 @@ export class AiEngine {
       const allTools: ToolDefinition[] = [
         ...(effectiveSearchToolsEnabled ? this.buildSearchTools(session) : []),
         ...memoryTools,
+        ...(!budget.degraded ? commonTools : []),
         ...(!budget.degraded ? adminTools : []),
       ];
       const result = allTools.length
@@ -1694,7 +1708,11 @@ export class AiEngine {
 
       let finalResult: any = result;
       let raw = String(finalResult.text || '').trim();
-      if (adminTools.length > 0 && raw) {
+      const guardTools: ToolDefinition[] = [
+        ...(!budget.degraded ? commonTools : []),
+        ...(!budget.degraded ? adminTools : []),
+      ];
+      if (guardTools.length > 0 && raw) {
         const claim = detectUnverifiedActionClaim(raw, finalResult.traces || []);
         if (claim.claimed) {
           this.host.logger?.warn?.(
@@ -1708,9 +1726,9 @@ export class AiEngine {
               trigger: 'action-guard-retry',
             }),
             {
-              system: `${prompt.system}\n\n【强制校验】你刚才的草稿回复声称已执行管理或记忆维护操作，但本轮实际并未调用任何对应工具！请立即调用对应的受控工具（delete_message / mute_member / unmute_member / propose_kick / summarize_memory / organize_memory）真正执行，再根据真实工具返回结果作答；若无法执行，必须如实说明，严禁嘴上声称已执行。`,
+              system: `${prompt.system}\n\n【强制校验】你刚才的草稿回复声称已执行管理、互动或记忆维护操作，但本轮实际并未调用任何对应工具！请立即调用对应的受控工具（delete_message / mute_member / unmute_member / propose_kick / send_group_notice / manage_group_extra / react_message / poke_member / send_like / summarize_memory / organize_memory）真正执行，再根据真实工具返回结果作答；若无法执行或没有权限，必须如实说明，严禁嘴上声称已执行。`,
               user: `${prompt.user}\n\n（你刚才未调工具的草稿回复：${raw}）`,
-              tools: adminTools,
+              tools: guardTools,
               toolChoice: 'auto',
               temperature: 0.2,
               maxTokens: Number(this.config.aiMaxOutputTokens ?? 400),
@@ -1732,7 +1750,9 @@ export class AiEngine {
           if (stillClaimed.claimed) {
             raw = stillClaimed.actionKind === 'memory'
               ? '未实际调用记忆整理工具执行操作（请直接发送 [memory] organize 或 [memory] summarize 触发）。'
-              : '未实际调用群管工具执行操作（请引用目标消息发送 [recall] 直接撤回，或明确指定目标再试）。';
+              : (stillClaimed.actionKind === 'fun'
+                ? '未实际调用互动工具执行操作，请重试或检查是否开启了群娱乐设置。'
+                : '未实际调用群管工具执行操作（请使用对应指令或明确指定目标再试）。');
           }
         }
       }
@@ -1869,7 +1889,10 @@ export class AiEngine {
       const sendStartedAt = this.now();
       let sendError: any = null;
       try {
-        await this.host.sendReply(session, finalText, quoteId ? { quoteId } : undefined);
+        const sendOpts = (quoteId || isAdmin)
+          ? { ...(quoteId ? { quoteId } : {}), ...(isAdmin ? { allowAtAll: true } : {}) }
+          : undefined;
+        await this.host.sendReply(session, finalText, sendOpts);
       } catch (error: any) {
         sendError = error;
         this.removeSelfRecord(session, selfId);

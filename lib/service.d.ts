@@ -380,7 +380,7 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
     fetchQuotedImages(session: any, quote: any): Promise<any[]>;
     /** 供 AI 引擎把图片引用转成 data URL */
     resolveImage(ref: any, session: any): Promise<any>;
-    /** AI 回复发送：显式指定 quoteId 时一定引用该消息；否则按 aiQuoteReplyMode 决定是否引用触发消息 */
+    /** AI 回复发送：支持受控 <at qq="..."/> / <at all/> 渲染；显式指定 quoteId 时一定引用该消息；否则按 aiQuoteReplyMode 决定 */
     sendReply(session: any, text: any, options?: {}): Promise<void>;
     /** 系统提示（例如「冷却中」），不引用原消息、不写入 AI 上下文 */
     sendNotice(session: any, text: any): Promise<void>;
@@ -550,6 +550,27 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
      * 记忆查询紧跟在记忆保存之后；冒号后留一个空行，避免标题与条目挤在一起。
      */
     sendCommandMenu(session: any): Promise<void>;
+    /** 群娱乐互动开关状态 */
+    isFunInteractionEnabled(): boolean;
+    /** 获取娱乐冷却状态 */
+    getFunCooldown(): import("./ai/tools/qq-actions").FunCooldownState;
+    _funCooldown: import("./ai/tools/qq-actions").FunCooldownState;
+    /** 解析指令目标 QQ（优先 @，其次首个数字参数） */
+    resolveTargetFromArgs(rest: any, mentions: any): {
+        target: string;
+        tail: string;
+    };
+    execMemberQueryCommand(session: any, rest: any): Promise<boolean>;
+    execGroupInfoCommand(session: any, rest: any): Promise<boolean>;
+    execNoticeCommand(session: any, rest: any): Promise<boolean>;
+    execWholeBanCommand(session: any, rest: any): Promise<boolean>;
+    execEssenceCommand(session: any, rest: any): Promise<boolean>;
+    execCardCommand(session: any, rest: any, mentions: any): Promise<boolean>;
+    execGroupNameCommand(session: any, rest: any): Promise<boolean>;
+    execTitleCommand(session: any, rest: any, mentions: any): Promise<boolean>;
+    execReactCommand(session: any, rest: any): Promise<boolean>;
+    execPokeCommand(session: any, rest: any, mentions: any): Promise<boolean>;
+    execLikeCommand(session: any, rest: any, mentions: any): Promise<boolean>;
     /** 自定义指令集：列出当前生效的自定义命令；没有配置时明确提示暂无指令 */
     sendCustomCommandList(session: any): Promise<void>;
     /**
@@ -592,94 +613,19 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
     handleBanCommand(session: any): Promise<boolean>;
     handleGroupModeration(session: any): Promise<void>;
     /**
+     * 为所有群聊对话提供只读查询工具（find_group_member / query_group_info）
+     * 以及受「娱乐设置」开关控制的互动娱乐工具（react_message / poke_member / send_like）。
+     */
+    buildChatCommonTools(session: any, record: any): Promise<{
+        tools: import("./ai/tools/types").ToolDefinition<Record<string, any>>[];
+        readToolsEnabled: boolean;
+        funToolsEnabled: boolean;
+    }>;
+    /**
      * 为群主 / 管理员 / 插件主人的群聊对话提供受控群管工具。
      * 普通成员对话绝不挂载，防止提示词注入越权。
      */
-    buildChatAdminTools(session: any): Promise<({
-        name: string;
-        description: string;
-        parameters: {
-            type: string;
-            properties: {
-                keyword: {
-                    type: string;
-                    description: string;
-                };
-                target_qq?: undefined;
-                minutes?: undefined;
-                reason?: undefined;
-                message_id?: undefined;
-            };
-            required: string[];
-        };
-        execute: (args: any) => Promise<string>;
-    } | {
-        name: string;
-        description: string;
-        parameters: {
-            type: string;
-            properties: {
-                target_qq: {
-                    type: string;
-                    description: string;
-                };
-                minutes: {
-                    type: string;
-                    description: string;
-                };
-                reason: {
-                    type: string;
-                    description: string;
-                };
-                keyword?: undefined;
-                message_id?: undefined;
-            };
-            required: string[];
-        };
-        execute: (args: any) => Promise<string>;
-    } | {
-        name: string;
-        description: string;
-        parameters: {
-            type: string;
-            properties: {
-                target_qq: {
-                    type: string;
-                    description: string;
-                };
-                reason: {
-                    type: string;
-                    description: string;
-                };
-                keyword?: undefined;
-                minutes?: undefined;
-                message_id?: undefined;
-            };
-            required: string[];
-        };
-        execute: (args: any) => Promise<string>;
-    } | {
-        name: string;
-        description: string;
-        parameters: {
-            type: string;
-            properties: {
-                message_id: {
-                    type: string;
-                    description: string;
-                };
-                reason: {
-                    type: string;
-                    description: string;
-                };
-                keyword?: undefined;
-                target_qq?: undefined;
-                minutes?: undefined;
-            };
-            required: string[];
-        };
-        execute: (args: any) => Promise<string>;
-    })[]>;
+    buildChatAdminTools(session: any): Promise<import("./ai/tools/types").ToolDefinition<Record<string, any>>[]>;
     /** 清理过期踢人审批单并上报监控 */
     flushExpiredKickApprovals(): void;
     /** 处理管理员/群主/插件主人的踢人审批（支持 `[approve]/[reject] #K101` 或引用审批消息回复“同意/拒绝”）。 */

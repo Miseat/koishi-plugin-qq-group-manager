@@ -36,3 +36,75 @@ export declare function fetchGroupMembers(session: any, groupId: string | number
 export declare function filterGroupMembers(members: GroupMemberHit[], keyword: string, limit?: number): GroupMemberHit[];
 /** 仅供测试重置缓存 */
 export declare function resetGuildActionCache(): void;
+/** 常用中文/英文表情名 → QQ 系统表情 ID 映射表（也支持直接传数字 ID） */
+export declare const EMOJI_NAME_TO_ID: Record<string, string>;
+/** 将表情名或数字 ID 解析为 QQ 系统表情 ID；无法识别时返回 null */
+export declare function resolveEmojiId(input: string | number): string | null;
+/** 通用贴表情（消息回应）。 */
+export declare function execMessageReaction(session: any, groupId: string | number, messageId: string, emojiInput: string | number, set?: boolean): Promise<GuildActionResult & {
+    emojiId?: string;
+}>;
+/** 通用群内戳一戳。 */
+export declare function execGroupPoke(session: any, groupId: string | number, userId: string | number): Promise<GuildActionResult>;
+/** 通用资料卡点赞（times 限制 1~10）。 */
+export declare function execSendLike(session: any, userId: string | number, times?: number): Promise<GuildActionResult>;
+/** 通用发群公告。 */
+export declare function execSendGroupNotice(session: any, groupId: string | number, content: string, image?: string): Promise<GuildActionResult>;
+/** 通用全体禁言 / 解除全体禁言。 */
+export declare function execGroupWholeBan(session: any, groupId: string | number, enable: boolean): Promise<GuildActionResult>;
+/** 通用设/删群精华消息。 */
+export declare function execEssenceMessage(session: any, messageId: string, add?: boolean): Promise<GuildActionResult>;
+/** 通用修改群名片（card 为空串表示清空群名片）。 */
+export declare function execSetGroupCard(session: any, groupId: string | number, userId: string | number, card: string): Promise<GuildActionResult>;
+/** 通用修改群名称。 */
+export declare function execSetGroupName(session: any, groupId: string | number, groupName: string): Promise<GuildActionResult>;
+/** 通用设置群成员专属头衔（通常需要机器人为群主）。 */
+export declare function execSetGroupSpecialTitle(session: any, groupId: string | number, userId: string | number, specialTitle: string, duration?: number): Promise<GuildActionResult>;
+/** 查询群基本信息。 */
+export declare function fetchGroupInfo(session: any, groupId: string | number): Promise<{
+    ok: boolean;
+    via?: string;
+    data?: any;
+    unsupported1404?: boolean;
+    error?: string;
+}>;
+/** 查询群公告列表。 */
+export declare function fetchGroupNotices(session: any, groupId: string | number): Promise<{
+    ok: boolean;
+    via?: string;
+    data?: any;
+    unsupported1404?: boolean;
+    error?: string;
+}>;
+/** 查询群精华消息列表。 */
+export declare function fetchEssenceMessages(session: any, groupId: string | number): Promise<{
+    ok: boolean;
+    via?: string;
+    data?: any;
+    unsupported1404?: boolean;
+    error?: string;
+}>;
+/** 查询当前群内被禁言成员列表。 */
+export declare function fetchGroupShutList(session: any, groupId: string | number): Promise<{
+    ok: boolean;
+    via?: string;
+    data?: any;
+    unsupported1404?: boolean;
+    error?: string;
+}>;
+/** 查询群荣誉信息（龙王/群聊之火/快乐源泉等）。 */
+export declare function fetchGroupHonorInfo(session: any, groupId: string | number, type?: string): Promise<{
+    ok: boolean;
+    via?: string;
+    data?: any;
+    unsupported1404?: boolean;
+    error?: string;
+}>;
+/** 查询指定群成员详情。 */
+export declare function fetchGroupMemberInfo(session: any, groupId: string | number, userId: string | number): Promise<{
+    ok: boolean;
+    via?: string;
+    data?: any;
+    unsupported1404?: boolean;
+    error?: string;
+}>;
