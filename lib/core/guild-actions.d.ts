@@ -20,6 +20,14 @@ export interface GroupMemberHit {
     role: string;
 }
 export declare function isApiNotFound1404(error: any): boolean;
+/**
+ * 统一的 OneBot 11 raw action 调用器。
+ *
+ * 关键点：koishi-plugin-adapter-onebot 的 `internal._request()` 永远不会因为 `retcode !== 0` 抛异常，
+ * 只有 `internal._get()` 会校验 `retcode === 0`；直接调用 `_request()` 时必须主动检查
+ * `retcode` 与 `status === 'failed'`，否则所有失败都会被静默吞成成功。
+ */
+export declare function callOneBotRaw(internal: any, action: string, params?: Record<string, any>): Promise<any>;
 /** 通用禁言/解禁（durationSeconds=0 表示解禁）。 */
 export declare function execGuildMute(session: any, groupId: string | number, userId: string | number, durationSeconds: number, reason?: string): Promise<GuildActionResult>;
 /** 通用踢人。 */

@@ -431,6 +431,136 @@ export type ReplySegment =
 const AT_TAG_RE = /<at\s+(?:(?:qq|id)\s*=\s*["']?(\d{4,15}|all)["']?|(all))\s*\/?>/gi;
 
 /**
+ * 将正文中的合法 `<at .../>` 替换为纯字母数字占位符，防止外部风格插件的
+ * `<[^>]+>` 或 Markdown `[*_~`]` 过滤误删 `@` 标签。
+ */
+export function protectAtTags(text: string): { masked: string; tokens: Map<string, string> } {
+  const tokens = new Map<string, string>();
+  let idx = 0;
+  AT_TAG_RE.lastIndex = 0;
+  const masked = String(text || '').replace(AT_TAG_RE, (full) => {
+    const key = `QQGMATTOKEN${idx}Z`;
+    idx += 1;
+    tokens.set(key, full);
+    return key;
+  });
+  return { masked, tokens };
+}
+
+/** 还原 `protectAtTags` 替换的 `<at .../>` 占位符。 */
+export function restoreAtTags(text: string, tokens: Map<string, string>): string {
+  let out = String(text || '');
+  if (!out || !tokens.size) return out;
+  for (const [key, original] of tokens.entries()) {
+    out = out.split(key).join(original);
+  }
+  return out;
+}
+
+export interface SendMessageToolOptions {
+  /** 是否允许 @全体成员（仅管理员对话） */
+  allowAtAll: boolean;
+  /** 单轮最多允许调用次数（默认 3） */
+  maxCalls?: number;
+  /** 连发时第 2 条起的最小间隔（毫秒，默认 900；测试可传 0） */
+  pauseMs?: number;
+  /** 实际发送回调（负责过滤、写上下文并调用 host.sendReply） */
+  deliver: (payload: {
+    text: string;
+    quoteId?: string;
+    allowAtAll: boolean;
+  }) => Promise<{ ok: boolean; sentText?: string; error?: string }>;
+}
+
+export interface SendMessageToolHandle {
+  tool: ToolDefinition;
+  getSentCount: () => number;
+  getSentTexts: () => string[];
+}
+
+/**
+ * 构建 `send_message` 发消息工具：
+ * 允许模型在需要拆分视角、连续补充、分别回复不同消息或结构化艾特群友时主动发送消息。
+ */
+export function createSendMessageTool(opts: SendMessageToolOptions): SendMessageToolHandle {
+  const maxCalls = Math.max(1, Math.min(5, Number(opts.maxCalls ?? 3)));
+  const pauseMs = Math.max(0, Number(opts.pauseMs ?? 900));
+  const sentTexts: string[] = [];
+
+  const tool: ToolDefinition = {
+    name: 'send_message',
+    description: `立即向当前群发送一条消息（支持结构化艾特群友与指定引用）。适合需要真正 @ 某人、一句话没说完想换个角度再补充一句、或同时回复不同人的场景；单轮最多调用 ${maxCalls} 次。日常普通一句回复直接输出正文即可，不必每次都调本工具；若本轮已通过本工具把想说的话发完，最后直接输出 <pass/> 结束，避免重复发言。`,
+    parameters: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: '要发到群里的消息正文（口语自然，不要解释）' },
+        at_qqs: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选：要真正艾特的 QQ 号列表（从上下文 #QQ号 或 find_group_member 获取，严禁编造；管理员可传 "all" 艾特全体）',
+        },
+        reply_to_message_id: {
+          type: 'string',
+          description: '可选：要引用的某条消息 ID（从上下文 [id=...] 读取）',
+        },
+      },
+      required: ['text'],
+    },
+    timeoutMs: 8000,
+    async execute(args) {
+      if (sentTexts.length >= maxCalls) {
+        return JSON.stringify({ ok: false, error: `本轮已达到最多发送 ${maxCalls} 条消息的上限，请直接输出 <pass/> 结束。` });
+      }
+      const rawText = String(args?.text || '').trim();
+      if (!rawText) {
+        return JSON.stringify({ ok: false, error: 'text 不能为空' });
+      }
+      const atList = Array.isArray(args?.at_qqs) ? args.at_qqs : [];
+      const atPrefix: string[] = [];
+      for (const item of atList.slice(0, 5)) {
+        const s = String(item || '').trim().toLowerCase();
+        if (s === 'all') {
+          if (opts.allowAtAll) atPrefix.push('<at all/>');
+        } else {
+          const digits = s.replace(/\D/g, '');
+          if (digits.length >= 4 && digits.length <= 15) {
+            atPrefix.push(`<at qq="${digits}"/>`);
+          }
+        }
+      }
+      const combined = atPrefix.length ? `${atPrefix.join(' ')} ${rawText}` : rawText;
+      const quoteId = String(args?.reply_to_message_id || '').trim() || undefined;
+
+      if (sentTexts.length > 0 && pauseMs > 0) {
+        const jitter = Math.round(Math.random() * 500);
+        await new Promise((r) => setTimeout(r, pauseMs + jitter));
+      }
+
+      const res = await opts.deliver({
+        text: combined,
+        quoteId,
+        allowAtAll: opts.allowAtAll,
+      });
+      if (!res.ok) {
+        return JSON.stringify({ ok: false, error: res.error || '发送失败' });
+      }
+      sentTexts.push(res.sentText || combined);
+      return JSON.stringify({
+        ok: true,
+        sent_count: sentTexts.length,
+        remaining: Math.max(0, maxCalls - sentTexts.length),
+      });
+    },
+  };
+
+  return {
+    tool,
+    getSentCount: () => sentTexts.length,
+    getSentTexts: () => [...sentTexts],
+  };
+}
+
+/**
  * 将 AI 回复中的受控 `<at qq="123456"/>` / `<at all/>` 标签拆分为可渲染片段。
  * 非管理员场景自动剥离 `@all`，防止提示词注入触发全体艾特。
  */

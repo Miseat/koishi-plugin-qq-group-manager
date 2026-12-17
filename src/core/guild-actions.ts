@@ -28,7 +28,45 @@ export function isApiNotFound1404(error: any): boolean {
   const code = Number(error?.retcode ?? error?.code ?? error?.status ?? 0);
   if (code === 1404 || code === 404) return true;
   const text = String(error?.message || error || '');
-  return /\b1404\b|api\s*not\s*found|not\s*implemented|unsupported\s*action|未知\s*api|不支持的接口/i.test(text);
+  return /\b1404\b|api\s*not\s*found|not\s*implemented|unsupported\s*action|NERONET_ACTION_NOT_SUPPORTED|未知\s*api|不支持的接口/i.test(text);
+}
+
+/**
+ * 统一的 OneBot 11 raw action 调用器。
+ *
+ * 关键点：koishi-plugin-adapter-onebot 的 `internal._request()` 永远不会因为 `retcode !== 0` 抛异常，
+ * 只有 `internal._get()` 会校验 `retcode === 0`；直接调用 `_request()` 时必须主动检查
+ * `retcode` 与 `status === 'failed'`，否则所有失败都会被静默吞成成功。
+ */
+export async function callOneBotRaw(internal: any, action: string, params: Record<string, any> = {}): Promise<any> {
+  if (typeof internal?._request === 'function') {
+    const res = await internal._request(action, params);
+    if (res && typeof res === 'object') {
+      const status = String(res.status || '').toLowerCase();
+      const hasRetcode = res.retcode !== undefined && res.retcode !== null;
+      const retcode = hasRetcode ? Number(res.retcode) : 0;
+      if (status === 'failed' || (hasRetcode && retcode !== 0)) {
+        const wording = String(res.wording || res.message || res.msg || '').trim();
+        const err: any = new Error(
+          `OneBot ${action} failed (retcode=${retcode}${wording ? `, ${wording}` : ''})`,
+        );
+        err.retcode = retcode;
+        err.action = action;
+        err.wording = wording;
+        throw err;
+      }
+      return 'data' in res ? res.data : res;
+    }
+    return res;
+  }
+  if (typeof internal?._get === 'function') {
+    return internal._get(action, params);
+  }
+  throw new Error(`OneBot adapter missing _request/_get for ${action}`);
+}
+
+function hasOneBotRaw(internal: any): boolean {
+  return typeof internal?._request === 'function' || typeof internal?._get === 'function';
 }
 
 function botKey(session: any, action: string): string {
@@ -116,9 +154,9 @@ export async function execGuildMute(
     },
     {
       name: 'onebot:raw:set_group_ban',
-      available: () => typeof internal?._request === 'function' && Number.isFinite(gidNum) && Number.isFinite(uidNum),
+      available: () => hasOneBotRaw(internal) && Number.isFinite(gidNum) && Number.isFinite(uidNum),
       run: async () => {
-        await internal._request('set_group_ban', { group_id: gidNum, user_id: uidNum, duration: sec });
+        await callOneBotRaw(internal, 'set_group_ban', { group_id: gidNum, user_id: uidNum, duration: sec });
       },
     },
   ]);
@@ -155,9 +193,9 @@ export async function execGuildKick(
     },
     {
       name: 'onebot:raw:set_group_kick',
-      available: () => typeof internal?._request === 'function' && Number.isFinite(gidNum) && Number.isFinite(uidNum),
+      available: () => hasOneBotRaw(internal) && Number.isFinite(gidNum) && Number.isFinite(uidNum),
       run: async () => {
-        await internal._request('set_group_kick', {
+        await callOneBotRaw(internal, 'set_group_kick', {
           group_id: gidNum,
           user_id: uidNum,
           reject_add_request: Boolean(rejectAddRequest),
@@ -195,9 +233,9 @@ export async function execDeleteMessage(
     },
     {
       name: 'onebot:raw:delete_msg',
-      available: () => typeof internal?._request === 'function' && Boolean(mid),
+      available: () => hasOneBotRaw(internal) && Boolean(mid),
       run: async () => {
-        await internal._request('delete_msg', { message_id: mid });
+        await callOneBotRaw(internal, 'delete_msg', { message_id: mid });
       },
     },
   ]);
@@ -233,8 +271,8 @@ export async function fetchGroupMembers(session: any, groupId: string | number):
     },
     {
       name: 'onebot:raw:get_group_member_list',
-      available: () => typeof internal?._request === 'function' && Number.isFinite(gidNum),
-      run: async () => internal._request('get_group_member_list', { group_id: gidNum }),
+      available: () => hasOneBotRaw(internal) && Number.isFinite(gidNum),
+      run: async () => callOneBotRaw(internal, 'get_group_member_list', { group_id: gidNum }),
     },
   ];
 
@@ -407,13 +445,14 @@ export async function execMessageReaction(
   const ch = String(session?.channelId || groupId || '');
   if (!mid) return { ok: false, error: '缺少目标 message_id' };
 
+  const midParam = /^\d+$/.test(mid) ? Number(mid) : mid;
   const res = await runFallbackChain(session, set ? 'react:add' : 'react:del', [
     {
       name: 'onebot:raw:set_msg_emoji_like',
-      available: () => typeof internal?._request === 'function',
+      available: () => hasOneBotRaw(internal),
       run: async () => {
-        await internal._request('set_msg_emoji_like', {
-          message_id: mid,
+        await callOneBotRaw(internal, 'set_msg_emoji_like', {
+          message_id: midParam,
           emoji_id: emojiId,
           set: Boolean(set),
         });
@@ -421,13 +460,13 @@ export async function execMessageReaction(
     },
     {
       name: 'onebot:raw:set_group_reaction',
-      available: () => typeof internal?._request === 'function' && Number.isFinite(gidNum),
+      available: () => hasOneBotRaw(internal) && Number.isFinite(gidNum),
       run: async () => {
-        await internal._request('set_group_reaction', {
+        await callOneBotRaw(internal, 'set_group_reaction', {
           group_id: gidNum,
-          message_id: mid,
+          message_id: midParam,
           code: emojiId,
-          is_add: Boolean(set),
+          is_set: Boolean(set),
         });
       },
     },
@@ -459,16 +498,16 @@ export async function execGroupPoke(
   return runFallbackChain(session, 'poke', [
     {
       name: 'onebot:raw:group_poke',
-      available: () => typeof internal?._request === 'function',
+      available: () => hasOneBotRaw(internal),
       run: async () => {
-        await internal._request('group_poke', { group_id: gidNum, user_id: uidNum });
+        await callOneBotRaw(internal, 'group_poke', { group_id: gidNum, user_id: uidNum });
       },
     },
     {
       name: 'onebot:raw:send_poke',
-      available: () => typeof internal?._request === 'function',
+      available: () => hasOneBotRaw(internal),
       run: async () => {
-        await internal._request('send_poke', { group_id: gidNum, user_id: uidNum });
+        await callOneBotRaw(internal, 'send_poke', { group_id: gidNum, user_id: uidNum });
       },
     },
     {
@@ -504,9 +543,9 @@ export async function execSendLike(
     },
     {
       name: 'onebot:raw:send_like',
-      available: () => typeof internal?._request === 'function',
+      available: () => hasOneBotRaw(internal),
       run: async () => {
-        await internal._request('send_like', { user_id: uidNum, times: count });
+        await callOneBotRaw(internal, 'send_like', { user_id: uidNum, times: count });
       },
     },
   ]);
@@ -531,16 +570,16 @@ export async function execSendGroupNotice(
   return runFallbackChain(session, 'send_group_notice', [
     {
       name: 'onebot:raw:_send_group_notice',
-      available: () => typeof internal?._request === 'function',
+      available: () => hasOneBotRaw(internal),
       run: async () => {
-        await internal._request('_send_group_notice', payload);
+        await callOneBotRaw(internal, '_send_group_notice', payload);
       },
     },
     {
       name: 'onebot:raw:send_group_notice',
-      available: () => typeof internal?._request === 'function',
+      available: () => hasOneBotRaw(internal),
       run: async () => {
-        await internal._request('send_group_notice', payload);
+        await callOneBotRaw(internal, 'send_group_notice', payload);
       },
     },
   ]);
@@ -566,9 +605,9 @@ export async function execGroupWholeBan(
     },
     {
       name: 'onebot:raw:set_group_whole_ban',
-      available: () => typeof internal?._request === 'function',
+      available: () => hasOneBotRaw(internal),
       run: async () => {
-        await internal._request('set_group_whole_ban', { group_id: gidNum, enable: Boolean(enable) });
+        await callOneBotRaw(internal, 'set_group_whole_ban', { group_id: gidNum, enable: Boolean(enable) });
       },
     },
   ]);
@@ -596,9 +635,9 @@ export async function execEssenceMessage(
     },
     {
       name: `onebot:raw:${actionName}`,
-      available: () => typeof internal?._request === 'function',
+      available: () => hasOneBotRaw(internal),
       run: async () => {
-        await internal._request(actionName, { message_id: mid });
+        await callOneBotRaw(internal, actionName, { message_id: /^\d+$/.test(mid) ? Number(mid) : mid });
       },
     },
   ]);
@@ -629,9 +668,9 @@ export async function execSetGroupCard(
     },
     {
       name: 'onebot:raw:set_group_card',
-      available: () => typeof internal?._request === 'function',
+      available: () => hasOneBotRaw(internal),
       run: async () => {
-        await internal._request('set_group_card', { group_id: gidNum, user_id: uidNum, card: nextCard });
+        await callOneBotRaw(internal, 'set_group_card', { group_id: gidNum, user_id: uidNum, card: nextCard });
       },
     },
   ]);
@@ -660,9 +699,9 @@ export async function execSetGroupName(
     },
     {
       name: 'onebot:raw:set_group_name',
-      available: () => typeof internal?._request === 'function',
+      available: () => hasOneBotRaw(internal),
       run: async () => {
-        await internal._request('set_group_name', { group_id: gidNum, group_name: name });
+        await callOneBotRaw(internal, 'set_group_name', { group_id: gidNum, group_name: name });
       },
     },
   ]);
@@ -694,9 +733,9 @@ export async function execSetGroupSpecialTitle(
     },
     {
       name: 'onebot:raw:set_group_special_title',
-      available: () => typeof internal?._request === 'function',
+      available: () => hasOneBotRaw(internal),
       run: async () => {
-        await internal._request('set_group_special_title', {
+        await callOneBotRaw(internal, 'set_group_special_title', {
           group_id: gidNum,
           user_id: uidNum,
           special_title: title,
@@ -721,8 +760,8 @@ export async function fetchGroupInfo(session: any, groupId: string | number) {
     },
     {
       name: 'onebot:raw:get_group_info',
-      available: () => typeof internal?._request === 'function' && Number.isFinite(gidNum),
-      run: async () => internal._request('get_group_info', { group_id: gidNum, no_cache: false }),
+      available: () => hasOneBotRaw(internal) && Number.isFinite(gidNum),
+      run: async () => callOneBotRaw(internal, 'get_group_info', { group_id: gidNum, no_cache: false }),
     },
     {
       name: 'satori:getGuild',
@@ -739,13 +778,13 @@ export async function fetchGroupNotices(session: any, groupId: string | number) 
   return runQueryFallback(session, 'group_notices', [
     {
       name: 'onebot:raw:_get_group_notice',
-      available: () => typeof internal?._request === 'function' && Number.isFinite(gidNum),
-      run: async () => internal._request('_get_group_notice', { group_id: gidNum }),
+      available: () => hasOneBotRaw(internal) && Number.isFinite(gidNum),
+      run: async () => callOneBotRaw(internal, '_get_group_notice', { group_id: gidNum }),
     },
     {
       name: 'onebot:raw:get_group_notice',
-      available: () => typeof internal?._request === 'function' && Number.isFinite(gidNum),
-      run: async () => internal._request('get_group_notice', { group_id: gidNum }),
+      available: () => hasOneBotRaw(internal) && Number.isFinite(gidNum),
+      run: async () => callOneBotRaw(internal, 'get_group_notice', { group_id: gidNum }),
     },
   ]);
 }
@@ -762,8 +801,8 @@ export async function fetchEssenceMessages(session: any, groupId: string | numbe
     },
     {
       name: 'onebot:raw:get_essence_msg_list',
-      available: () => typeof internal?._request === 'function' && Number.isFinite(gidNum),
-      run: async () => internal._request('get_essence_msg_list', { group_id: gidNum }),
+      available: () => hasOneBotRaw(internal) && Number.isFinite(gidNum),
+      run: async () => callOneBotRaw(internal, 'get_essence_msg_list', { group_id: gidNum }),
     },
   ]);
 }
@@ -775,8 +814,8 @@ export async function fetchGroupShutList(session: any, groupId: string | number)
   return runQueryFallback(session, 'shut_list', [
     {
       name: 'onebot:raw:get_group_shut_list',
-      available: () => typeof internal?._request === 'function' && Number.isFinite(gidNum),
-      run: async () => internal._request('get_group_shut_list', { group_id: gidNum }),
+      available: () => hasOneBotRaw(internal) && Number.isFinite(gidNum),
+      run: async () => callOneBotRaw(internal, 'get_group_shut_list', { group_id: gidNum }),
     },
   ]);
 }
@@ -793,8 +832,8 @@ export async function fetchGroupHonorInfo(session: any, groupId: string | number
     },
     {
       name: 'onebot:raw:get_group_honor_info',
-      available: () => typeof internal?._request === 'function' && Number.isFinite(gidNum),
-      run: async () => internal._request('get_group_honor_info', { group_id: gidNum, type }),
+      available: () => hasOneBotRaw(internal) && Number.isFinite(gidNum),
+      run: async () => callOneBotRaw(internal, 'get_group_honor_info', { group_id: gidNum, type }),
     },
   ]);
 }
@@ -815,8 +854,8 @@ export async function fetchGroupMemberInfo(session: any, groupId: string | numbe
     },
     {
       name: 'onebot:raw:get_group_member_info',
-      available: () => typeof internal?._request === 'function' && Number.isFinite(gidNum) && Number.isFinite(uidNum),
-      run: async () => internal._request('get_group_member_info', { group_id: gidNum, user_id: uidNum, no_cache: false }),
+      available: () => hasOneBotRaw(internal) && Number.isFinite(gidNum) && Number.isFinite(uidNum),
+      run: async () => callOneBotRaw(internal, 'get_group_member_info', { group_id: gidNum, user_id: uidNum, no_cache: false }),
     },
     {
       name: 'satori:getGuildMember',

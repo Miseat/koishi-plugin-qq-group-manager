@@ -51,6 +51,44 @@ export type ReplySegment = {
     id: string;
 };
 /**
+ * 将正文中的合法 `<at .../>` 替换为纯字母数字占位符，防止外部风格插件的
+ * `<[^>]+>` 或 Markdown `[*_~`]` 过滤误删 `@` 标签。
+ */
+export declare function protectAtTags(text: string): {
+    masked: string;
+    tokens: Map<string, string>;
+};
+/** 还原 `protectAtTags` 替换的 `<at .../>` 占位符。 */
+export declare function restoreAtTags(text: string, tokens: Map<string, string>): string;
+export interface SendMessageToolOptions {
+    /** 是否允许 @全体成员（仅管理员对话） */
+    allowAtAll: boolean;
+    /** 单轮最多允许调用次数（默认 3） */
+    maxCalls?: number;
+    /** 连发时第 2 条起的最小间隔（毫秒，默认 900；测试可传 0） */
+    pauseMs?: number;
+    /** 实际发送回调（负责过滤、写上下文并调用 host.sendReply） */
+    deliver: (payload: {
+        text: string;
+        quoteId?: string;
+        allowAtAll: boolean;
+    }) => Promise<{
+        ok: boolean;
+        sentText?: string;
+        error?: string;
+    }>;
+}
+export interface SendMessageToolHandle {
+    tool: ToolDefinition;
+    getSentCount: () => number;
+    getSentTexts: () => string[];
+}
+/**
+ * 构建 `send_message` 发消息工具：
+ * 允许模型在需要拆分视角、连续补充、分别回复不同消息或结构化艾特群友时主动发送消息。
+ */
+export declare function createSendMessageTool(opts: SendMessageToolOptions): SendMessageToolHandle;
+/**
  * 将 AI 回复中的受控 `<at qq="123456"/>` / `<at all/>` 标签拆分为可渲染片段。
  * 非管理员场景自动剥离 `@all`，防止提示词注入触发全体艾特。
  */

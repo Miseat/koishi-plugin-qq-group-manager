@@ -62,6 +62,7 @@ import {
 } from './tools/agent-memory';
 import { createWebSearchTool } from './tools/web-search';
 import { createReadWebpageTool } from './tools/read-webpage';
+import { createSendMessageTool, protectAtTags, restoreAtTags } from './tools/qq-actions';
 import type { ToolDefinition } from './tools/types';
 
 /** AI 回复的拟人总时长（黑盒，不暴露配置）：从收到消息到发出，落在 2–6 秒。 */
@@ -1601,6 +1602,41 @@ export class AiEngine {
         })
         : [];
 
+      const applyFiltersPreservingAt = async (text: string): Promise<string | null> => {
+        const { masked, tokens } = protectAtTags(text);
+        const out = await this.hooks.applyFilters(masked, hookCtx);
+        if (out == null) return null;
+        return restoreAtTags(out, tokens);
+      };
+
+      const sendMessageEnabled = !budget.degraded && (commonTools.length > 0 || adminTools.length > 0);
+      const sendMessageHandle = sendMessageEnabled
+        ? createSendMessageTool({
+          allowAtAll: isAdmin,
+          maxCalls: 3,
+          deliver: async ({ text: msgText, quoteId: msgQuoteId, allowAtAll: msgAllowAtAll }) => {
+            const cleanedPart = cleanReply(msgText, this.selfName);
+            if (!cleanedPart) return { ok: false, error: '正文为空' };
+            const filteredPart = await applyFiltersPreservingAt(cleanedPart);
+            if (filteredPart == null) return { ok: false, error: '消息被输出过滤器拦截' };
+            const finalPart = clipReply(filteredPart, this.maxReplyChars);
+            if (!finalPart) return { ok: false, error: '裁剪后正文为空' };
+            const partId = `self-${this.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            this.recordSelf(session, finalPart, partId);
+            try {
+              const sendOpts = (msgQuoteId || msgAllowAtAll)
+                ? { ...(msgQuoteId ? { quoteId: msgQuoteId } : {}), ...(msgAllowAtAll ? { allowAtAll: true } : {}) }
+                : undefined;
+              await this.host.sendReply(session, finalPart, sendOpts);
+              return { ok: true, sentText: finalPart };
+            } catch (err: any) {
+              this.removeSelfRecord(session, partId);
+              return { ok: false, error: String(err?.message || err || 'send-failed') };
+            }
+          },
+        })
+        : null;
+
       const effectiveSearchToolsEnabled = !budget.degraded && searchToolsEnabled;
       const promptInput = {
         selfName: this.selfName,
@@ -1618,6 +1654,7 @@ export class AiEngine {
         webSearchEnabled: effectiveSearchToolsEnabled,
         readToolsEnabled: !budget.degraded && readToolsEnabled,
         funToolsEnabled: !budget.degraded && funToolsEnabled,
+        sendMessageEnabled,
         adminToolsEnabled: !budget.degraded && adminTools.length > 0,
         allowAtAll: isAdmin,
         agenticMemoryEnabled,
@@ -1637,6 +1674,7 @@ export class AiEngine {
         ...(effectiveSearchToolsEnabled ? this.buildSearchTools(session) : []),
         ...memoryTools,
         ...(!budget.degraded ? commonTools : []),
+        ...(sendMessageHandle ? [sendMessageHandle.tool] : []),
         ...(!budget.degraded ? adminTools : []),
       ];
       const result = allTools.length
@@ -1664,13 +1702,28 @@ export class AiEngine {
               logger: this.host.logger,
             },
             onToolExecuted: (entry) => {
+              let toolOk = entry.ok;
+              let toolError = entry.error;
+              if (entry.ok && entry.resultSnippet && entry.resultSnippet.startsWith('{')) {
+                try {
+                  const parsed = JSON.parse(entry.resultSnippet);
+                  if (parsed && typeof parsed === 'object' && parsed.ok === false) {
+                    toolOk = false;
+                    toolError = String(parsed.error || parsed.message || 'tool-returned-false').slice(0, 120);
+                  }
+                } catch { /* snippet may be truncated */ }
+              }
+              const argsPreview = (() => {
+                try { return JSON.stringify(entry.args || {}).slice(0, 100); } catch { return ''; }
+              })();
               this.log('ai-tool', {
                 tool: entry.name,
                 round: entry.round,
-                ok: entry.ok,
+                ok: toolOk,
                 durationMs: entry.durationMs,
                 resultChars: entry.resultChars,
-                error: entry.error,
+                args: argsPreview,
+                error: toolError,
               }, session);
             },
           },
@@ -1756,7 +1809,21 @@ export class AiEngine {
           }
         }
       }
+      const sentViaTool = sendMessageHandle ? sendMessageHandle.getSentTexts() : [];
       if (!raw || PASS_RE.test(raw)) {
+        if (sentViaTool.length > 0) {
+          this.resetActiveCounter(state, mention, followup);
+          this.log('ai-reply', {
+            ok: true,
+            trigger: decision.reason,
+            viaTool: true,
+            toolSentCount: sentViaTool.length,
+            latencyMs: this.now() - startedAt,
+            tokens: usageText(finalResult.usage),
+            preview: truncate(sentViaTool[sentViaTool.length - 1], 60),
+          }, session);
+          return;
+        }
         if (followup) state.followup = null;
         state.lastPass = { userId: String(record.userId || ''), text: String(record.text || '').slice(0, 120), at: this.now() };
         this.resetActiveCounter(state, mention, followup);
@@ -1771,6 +1838,19 @@ export class AiEngine {
       // 模型可以用 <reply to="#索引"> 指定回复哪一条；不指定就默认当前消息
       const parsed = parseReplyTarget(raw);
       if (!parsed.text || PASS_RE.test(parsed.text)) {
+        if (sentViaTool.length > 0) {
+          this.resetActiveCounter(state, mention, followup);
+          this.log('ai-reply', {
+            ok: true,
+            trigger: decision.reason,
+            viaTool: true,
+            toolSentCount: sentViaTool.length,
+            latencyMs: this.now() - startedAt,
+            tokens: usageText(finalResult.usage),
+            preview: truncate(sentViaTool[sentViaTool.length - 1], 60),
+          }, session);
+          return;
+        }
         if (followup) state.followup = null;
         state.lastPass = { userId: String(record.userId || ''), text: String(record.text || '').slice(0, 120), at: this.now() };
         this.resetActiveCounter(state, mention, followup);
@@ -1836,7 +1916,7 @@ export class AiEngine {
       }
 
       const renderStartedAt = this.now();
-      const filtered = await this.hooks.applyFilters(cleaned, hookCtx);
+      const filtered = await applyFiltersPreservingAt(cleaned);
       if (filtered == null) {
         this.resetActiveCounter(state, mention, followup);
         this.log('ai-pass', {
@@ -1848,7 +1928,7 @@ export class AiEngine {
       }
 
       const finalText = clipReply(filtered, this.maxReplyChars);
-      if (!finalText) {
+      if (!finalText || sentViaTool.includes(finalText)) {
         this.resetActiveCounter(state, mention, followup);
         return;
       }

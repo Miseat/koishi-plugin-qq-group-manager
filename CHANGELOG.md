@@ -2,6 +2,18 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 2.0.0-11（实验预发布）
+
+### 修复与增强（refs #14）
+
+- **根治 `<at>` 被外部风格插件过滤器误删（`src/ai/engine.ts`、`src/ai/tools/qq-actions.ts`）**：
+  - 在 `hooks.applyFilters()` 前后新增 `protectAtTags` / `restoreAtTags` 纯字母数字占位符保护，彻底免疫 `qqgm-chat-style` 等插件的 `<[^>]+>` 与 Markdown 过滤误删 `<at qq="..."/>` / `<at all/>`。
+- **修复 OneBot raw 调用吞错与工具日志透出真实结果（`src/core/guild-actions.ts`、`src/ai/engine.ts`）**：
+  - 新增 `callOneBotRaw` 统一校验 `internal._request()` 返回的 `retcode === 0` 与 `status !== 'failed'`，不再静默吞掉协议端报错，确保降级通道正常切换并向模型透出真实 `wording`；
+  - 修正 `set_group_reaction` 降级参数名（`is_set`），并在 `[ai-tool]` 日志中打印参数摘要与工具真实 `ok/error`。
+- **新增 `send_message` 发消息工具（`src/ai/tools/qq-actions.ts`、`src/ai/engine.ts`、`src/ai/prompt.ts`）**：
+  - 支持 `text`、`at_qqs`（结构化艾特，非管理员自动拦截 `all`）、`reply_to_message_id`；允许模型在一句话没说完时换角度追加补充或分别回复不同消息（单轮最多 3 条硬上限，自动带真人间隔与去重收尾）。
+
 ## 2.0.0-10（实验预发布）
 
 ### 新增与根治（refs #14）

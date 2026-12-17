@@ -256,3 +256,66 @@ test('service: sendReply 正确渲染 <at>，菜单包含新指令，娱乐开�
   await svc.routeBracketCommand({ ...session, content: '[poke] 20002' });
   assert.match(String(sent[0]), /未开启群娱乐互动/);
 });
+
+test('v2.0.0-11: callOneBotRaw 校验 retcode !== 0 不吞错并触发降级，protectAtTags 免疫 <[^>]+> 与 Markdown 过滤', async () => {
+  resetGuildActionCache();
+  const { callOneBotRaw } = require('../lib/core/guild-actions.js');
+  const { protectAtTags, restoreAtTags, createSendMessageTool } = require('../lib/ai/tools/qq-actions.js');
+
+  // 1) _request 返回 retcode=1400 时必须抛错，绝不静默成功
+  await assert.rejects(
+    () => callOneBotRaw({
+      async _request() { return { status: 'failed', retcode: 1400, wording: 'BAD_EMOJI' }; },
+    }, 'set_msg_emoji_like', { message_id: 1, emoji_id: '99999' }),
+    /retcode=1400.*BAD_EMOJI/,
+  );
+
+  // 2) set_msg_emoji_like 报 1404 时应自动降级到 set_group_reaction 且传 is_set
+  const tried = [];
+  const res = await execMessageReaction({
+    platform: 'onebot',
+    bot: {
+      selfId: '3080427057',
+      internal: {
+        async _request(action, params) {
+          tried.push({ action, params });
+          if (action === 'set_msg_emoji_like') {
+            return { status: 'failed', retcode: 1404, wording: 'NERONET_ACTION_NOT_SUPPORTED' };
+          }
+          return { status: 'ok', retcode: 0, data: null };
+        },
+      },
+    },
+  }, '765830007', '987363966', '狗头', true);
+  assert.equal(res.ok, true);
+  assert.equal(res.via, 'onebot:raw:set_group_reaction');
+  assert.equal(tried[1].params.is_set, true);
+  assert.equal(tried[1].params.message_id, 987363966);
+
+  // 3) protectAtTags / restoreAtTags 穿过模拟 qqgm-chat-style 过滤器不被删除
+  const { masked, tokens } = protectAtTags('喏，真艾特了：<at qq="3310359184"/> 骂你呢');
+  const afterStyleFilter = masked.replace(/[*_~`]/g, '').replace(/<[^>]+>/g, '');
+  const restored = restoreAtTags(afterStyleFilter, tokens);
+  assert.equal(restored, '喏，真艾特了：<at qq="3310359184"/> 骂你呢');
+
+  // 4) send_message 工具：结构化 at_qqs、普通成员拦截 all、单轮最多 3 次
+  const delivered = [];
+  const handle = createSendMessageTool({
+    allowAtAll: false,
+    maxCalls: 2,
+    pauseMs: 0,
+    async deliver(payload) {
+      delivered.push(payload);
+      return { ok: true, sentText: payload.text };
+    },
+  });
+  const r1 = JSON.parse(await handle.tool.execute({ text: '第一句', at_qqs: ['3310359184', 'all'] }, {}));
+  assert.equal(r1.ok, true);
+  assert.equal(delivered[0].text, '<at qq="3310359184"/> 第一句');
+  const r2 = JSON.parse(await handle.tool.execute({ text: '换个角度补充一句', reply_to_message_id: '987363966' }, {}));
+  assert.equal(r2.ok, true);
+  assert.equal(delivered[1].quoteId, '987363966');
+  const r3 = JSON.parse(await handle.tool.execute({ text: '第三句应被拦截' }, {}));
+  assert.equal(r3.ok, false);
+  assert.match(r3.error, /上限/);
+});

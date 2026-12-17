@@ -31,6 +31,8 @@ export interface PromptInput {
     readToolsEnabled?: boolean;
     /** 是否启用群娱乐互动工具（react_message / poke_member / send_like） */
     funToolsEnabled?: boolean;
+    /** 是否启用发消息工具（send_message，支持多视角补充与结构化 @） */
+    sendMessageEnabled?: boolean;
     /** 当前发言人具备管理员/群主/主人权限时，启用对话群管工具 */
     adminToolsEnabled?: boolean;
     /** 是否允许在回复中使用 <at all/>（仅管理员对话允许） */
