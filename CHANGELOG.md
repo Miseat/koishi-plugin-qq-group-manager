@@ -2,6 +2,17 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 2.0.0
+
+正式版：Agent 内核成为默认链路（收口 2.0.0-1 ~ 2.0.0-11 全部实验迭代，详见下方各预发布条目）。
+
+- 有界 Tool Calling 循环、Agentic Memory（search_memory / search_history / get_user_risk_summary）、联网搜索与网页读取；
+- AI 管控微攒批、误判反思与踢人审批；
+- 群互动与群管工具：@ 渲染、贴表情、戳一戳、点赞、发/查群公告、全体禁言、精华、改群名片/群名/头衔、群信息查询、send_message 多句发送；
+- 「娱乐设置」新增 enableFunInteractionTools 开关，菜单新增 [member]/[groupinfo]/[notice]/[wholeban]/[essence]/[card]/[groupname]/[title]/[react]/[poke]/[like] 指令；
+- 修复 OneBot raw 调用吞错、<at> 被风格过滤器误删。
+- 注意：设置专属头衔需机器人为群主；发群公告需 NeroNet 开启 group-notice 权限组。
+
 ## 2.0.0-11（实验预发布）
 
 ### 修复与增强（refs #14）
