@@ -50,6 +50,8 @@ export interface ChatRequest {
   timeoutMs?: number;
   /** 覆盖默认 aiModel（例如自动归纳用更便宜的模型） */
   model?: string;
+  /** 后台轻量任务（审核/记忆归纳/反思）关闭推理模型默认高思考链，节省输出思考 token */
+  disableThinking?: boolean;
 }
 
 export interface ChatResult {
@@ -93,6 +95,8 @@ export class ChatProvider {
   private toolsUnsupported = false;
   /** 推理模型如果在小预算下被截断，记住一个更大的下限，后续不再重复踩坑 */
   private minMaxTokens = 0;
+  /** 不接受 `thinking: { type: 'disabled' }` 参数的 `base|model` 集合，探测一次后自动省略 */
+  private thinkingUnsupportedModels = new Set<string>();
 
   constructor(private config: ProviderConfig, private logger?: any) {}
 
@@ -242,10 +246,11 @@ export class ChatProvider {
   private async callOpenAi(
     request: ChatRequest,
     images: string[],
-    options: { maxTokens?: number; retried?: boolean } = {},
+    options: { maxTokens?: number; retried?: boolean; withoutThinkingControl?: boolean } = {},
   ): Promise<ChatResult> {
     const base = String(this.config.aiBaseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
     const model = String(request.model || this.model).trim();
+    const modelKey = `${base}|${model}`;
     const maxTokens = Math.max(
       options.maxTokens ?? request.maxTokens ?? this.config.aiMaxOutputTokens ?? 400,
       this.minMaxTokens,
@@ -257,6 +262,14 @@ export class ChatProvider {
       max_tokens: maxTokens,
       messages: this.buildOpenAiMessages(request, images),
     };
+    const sentThinking = Boolean(
+      request.disableThinking
+      && !options.withoutThinkingControl
+      && !this.thinkingUnsupportedModels.has(modelKey),
+    );
+    if (sentThinking) {
+      body.thinking = { type: 'disabled' };
+    }
     if (Array.isArray(request.tools) && request.tools.length) {
       body.tools = request.tools;
       if (request.toolChoice) body.tool_choice = request.toolChoice;
@@ -277,10 +290,20 @@ export class ChatProvider {
 
       const payload: any = await response.json().catch(() => ({}));
       if (!response.ok) {
+        const errMsg = payload?.error?.message || response.statusText || `HTTP ${response.status}`;
+        if (
+          sentThinking
+          && (response.status === 400 || response.status === 422)
+          && /thinking|reasoning|unknown|unrecognized|invalid|unsupported|extra/i.test(String(errMsg))
+        ) {
+          this.thinkingUnsupportedModels.add(modelKey);
+          this.logger?.info?.(`[ai] 模型 ${model} 不支持 thinking 开关(${response.status})，后续自动省略`);
+          return this.callOpenAi(request, images, { ...options, withoutThinkingControl: true });
+        }
         return {
           ok: false,
           status: response.status,
-          error: payload?.error?.message || response.statusText || `HTTP ${response.status}`,
+          error: errMsg,
         };
       }
       const message = payload?.choices?.[0]?.message || {};

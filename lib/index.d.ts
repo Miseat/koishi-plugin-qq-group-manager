@@ -51,6 +51,7 @@ export declare const Config: Schema<Schemastery.ObjectS<{
         aiPseudoRandomStep: Schema<number, number>;
         aiMinReplyIntervalSeconds: Schema<number, number>;
         aiCooldownNotice: Schema<boolean, boolean>;
+        aiDailyGroupTokenLimit: Schema<number, number>;
     }>[], Schemastery.ObjectT<{
         guildId: Schema<string, string>;
         bannedWords: Schema<string[], string[]>;
@@ -81,6 +82,7 @@ export declare const Config: Schema<Schemastery.ObjectS<{
         aiPseudoRandomStep: Schema<number, number>;
         aiMinReplyIntervalSeconds: Schema<number, number>;
         aiCooldownNotice: Schema<boolean, boolean>;
+        aiDailyGroupTokenLimit: Schema<number, number>;
     }>[]>;
     enableAutoMute: Schema<boolean, boolean>;
     autoMuteViolationThreshold: Schema<number, number>;
@@ -95,6 +97,8 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     aiModerationAllowKickPropose: Schema<boolean, boolean>;
     aiModerationApprovalTtlMinutes: Schema<number, number>;
     aiModerationUserCooldownSeconds: Schema<number, number>;
+    aiModerationBatchWindowMs: Schema<number, number>;
+    aiBackgroundDisableThinking: Schema<boolean, boolean>;
 }> | Schemastery.ObjectS<{
     enableMemory: Schema<boolean, boolean>;
     memoryBackend: Schema<"md" | "sqlite", "md" | "sqlite">;
@@ -124,6 +128,8 @@ export declare const Config: Schema<Schemastery.ObjectS<{
 }> | Schemastery.ObjectS<{
     databaseBackend: Schema<"builtin" | "qqgm-sqlite", "builtin" | "qqgm-sqlite">;
 }> | Schemastery.ObjectS<{
+    enableFunInteractionTools: Schema<boolean, boolean>;
+    funInteractionCooldownSeconds: Schema<number, number>;
     enableSelfGag: Schema<boolean, boolean>;
     enableUnauthorizedMutePunish: Schema<boolean, boolean>;
     unauthorizedMuteAttemptThreshold: Schema<number, number>;
@@ -221,6 +227,9 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     aiEnableFollowupAfterMention: Schema<boolean, boolean>;
     aiFollowupWindowSeconds: Schema<number, number>;
     aiFollowupMaxTurns: Schema<number, number>;
+    aiAgenticMemoryEnabled: Schema<boolean, boolean>;
+    aiContextChunked: Schema<boolean, boolean>;
+    aiDailyGroupTokenLimit: Schema<number, number>;
 }> | Schemastery.ObjectS<{
     allowedUserIds: Schema<string[], string[]>;
     allowGroupOwner: Schema<boolean, boolean>;
@@ -281,6 +290,7 @@ export declare const Config: Schema<Schemastery.ObjectS<{
         aiPseudoRandomStep: Schema<number, number>;
         aiMinReplyIntervalSeconds: Schema<number, number>;
         aiCooldownNotice: Schema<boolean, boolean>;
+        aiDailyGroupTokenLimit: Schema<number, number>;
     }>[];
     enableAutoMute: boolean;
     autoMuteViolationThreshold: number;
@@ -295,6 +305,8 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     aiModerationAllowKickPropose: boolean;
     aiModerationApprovalTtlMinutes: number;
     aiModerationUserCooldownSeconds: number;
+    aiModerationBatchWindowMs: number;
+    aiBackgroundDisableThinking: boolean;
 } & {
     enableMemory: boolean;
     memoryBackend: "md" | "sqlite";
@@ -324,6 +336,8 @@ export declare const Config: Schema<Schemastery.ObjectS<{
 } & {
     databaseBackend: "builtin" | "qqgm-sqlite";
 } & {
+    enableFunInteractionTools: boolean;
+    funInteractionCooldownSeconds: number;
     enableSelfGag: boolean;
     enableUnauthorizedMutePunish: boolean;
     unauthorizedMuteAttemptThreshold: number;
@@ -408,6 +422,9 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     aiEnableFollowupAfterMention: boolean;
     aiFollowupWindowSeconds: number;
     aiFollowupMaxTurns: number;
+    aiAgenticMemoryEnabled: boolean;
+    aiContextChunked: boolean;
+    aiDailyGroupTokenLimit: number;
 } & {
     allowedUserIds: string[];
     allowGroupOwner: boolean;

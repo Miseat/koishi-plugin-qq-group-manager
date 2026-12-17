@@ -162,8 +162,25 @@ export interface QqgmSdk {
   readonly logger: any;
   /** 复用主插件的模型调用（私聊等附属插件用） */
   chat(request: any): Promise<any>;
-  /** 复用主插件的图片解析链路 */
+  /** 复用主插件的图片解析链路（含引用图片与 get_msg 回查） */
   images(session: any): Promise<string[]>;
+  /** 复用主插件的消息渲染链路（含卡片/小程序、引用原文、合并转发） */
+  renderSession?(session: any): Promise<any>;
+  /** 受控回滚一条 Agent 决策（WebUI / 外部插件调用） */
+  rollbackDecision(decisionId: string, options?: {
+    groupId?: string;
+    operatorId?: string;
+    operatorName?: string;
+    reason?: string;
+  }): Promise<any>;
+  /** 受控撤回一条指定消息（WebUI 一键撤回调用） */
+  recallMessage(groupId: string, messageId: string, options?: {
+    decisionId?: string;
+    operatorId?: string;
+    reason?: string;
+  }): Promise<any>;
+  /** 决策/结果/策略存储（优先 qqgm-sqlite，未安装时自动回落主插件内置存储） */
+  readonly agentStore: any;
 }
 
 /**
@@ -221,8 +238,43 @@ export class QqgmSdkFacade implements QqgmSdk {
     return this.current.ai.resolveSessionImages(session);
   }
 
+  renderSession(session: any): Promise<any> {
+    if (!this.current?.ai || typeof this.current.ai.renderSession !== 'function') {
+      return Promise.resolve(null);
+    }
+    return this.current.ai.renderSession(session);
+  }
+
   emit(event: string, payload: any = {}): void {
     this.events.emit(event, payload);
+  }
+
+  rollbackDecision(decisionId: string, options: {
+    groupId?: string;
+    operatorId?: string;
+    operatorName?: string;
+    reason?: string;
+  } = {}): Promise<any> {
+    if (!this.current || typeof this.current.rollbackDecision !== 'function') {
+      return Promise.resolve({ ok: false, message: '主插件未就绪，无法执行回滚' });
+    }
+    return this.current.rollbackDecision(decisionId, options);
+  }
+
+  recallMessage(groupId: string, messageId: string, options: {
+    decisionId?: string;
+    operatorId?: string;
+    reason?: string;
+  } = {}): Promise<any> {
+    if (!this.current || typeof this.current.recallMessageById !== 'function') {
+      return Promise.resolve({ ok: false, message: '主插件未就绪，无法执行撤回' });
+    }
+    return this.current.recallMessageById(groupId, messageId, options);
+  }
+
+  get agentStore(): any {
+    if (!this.current || typeof this.current.getAgentStore !== 'function') return null;
+    return this.current.getAgentStore();
   }
 }
 

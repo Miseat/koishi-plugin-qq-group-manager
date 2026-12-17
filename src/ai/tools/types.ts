@@ -31,6 +31,8 @@ export interface ToolTraceEntry {
   ok: boolean;
   durationMs: number;
   resultChars: number;
+  /** 工具返回的前缀摘要（≤260字，供跨轮工作记忆提炼链接与结论） */
+  resultSnippet?: string;
   error?: string;
 }
 
@@ -43,6 +45,8 @@ export interface ToolLoopOptions {
   temperature?: number;
   maxTokens?: number;
   model?: string;
+  /** 后台轻量任务关闭默认思考链 */
+  disableThinking?: boolean;
   /** 最大工具调用轮次（默认 3，硬上限 6） */
   maxRounds?: number;
   /** 整个工具循环的总超时时间（默认 12000ms） */

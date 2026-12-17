@@ -101,6 +101,7 @@ async function runSingleTool(
       ok: true,
       durationMs: Date.now() - startedAt,
       resultChars: text.length,
+      resultSnippet: text.slice(0, 260),
     };
     options.onToolExecuted?.(trace);
     return { content: text, trace };
@@ -167,6 +168,7 @@ export async function runToolLoop(
       temperature: options.temperature,
       maxTokens: options.maxTokens,
       model: options.model,
+      disableThinking: options.disableThinking,
     });
 
     mergeUsage(usage, res.usage);
@@ -246,6 +248,7 @@ export async function runToolLoop(
       temperature: options.temperature,
       maxTokens: options.maxTokens,
       model: options.model,
+      disableThinking: options.disableThinking,
     });
     mergeUsage(usage, finalRes.usage);
     if (finalRes.ok) {

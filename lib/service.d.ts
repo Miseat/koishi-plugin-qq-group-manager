@@ -122,6 +122,12 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
     handleMemberAdded(session: any): Promise<void>;
     kickApprovals: KickApprovalStore;
     aiModerationCooldown: Map<any, any>;
+    aiModerationPending: Map<any, any>;
+    aiModerationTimers: Map<any, any>;
+    aiModerationGroupPending: Map<any, any>;
+    aiModerationGroupTimers: Map<any, any>;
+    reflectionLimiter: ReflectionRateLimiter;
+    builtinAgentStore: BuiltinAgentStore;
     ai: AiEngine;
     sdk: import("./ai/sdk").QqgmSdkFacade;
     events: import("./ai/sdk").QqgmEventBus;
@@ -374,7 +380,7 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
     fetchQuotedImages(session: any, quote: any): Promise<any[]>;
     /** 供 AI 引擎把图片引用转成 data URL */
     resolveImage(ref: any, session: any): Promise<any>;
-    /** AI 回复发送：显式指定 quoteId 时一定引用该消息；否则按 aiQuoteReplyMode 决定是否引用触发消息 */
+    /** AI 回复发送：支持受控 <at qq="..."/> / <at all/> 渲染；显式指定 quoteId 时一定引用该消息；否则按 aiQuoteReplyMode 决定 */
     sendReply(session: any, text: any, options?: {}): Promise<void>;
     /** 系统提示（例如「冷却中」），不引用原消息、不写入 AI 上下文 */
     sendNotice(session: any, text: any): Promise<void>;
@@ -385,7 +391,10 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
     hasForwardMessage(session: any): any;
     normalizeGuildId(guildId: any): any;
     isDryRun(session: any): any;
-    emitModerationAction(payload: any): void;
+    /** 决策/结果/策略存储：优先使用 qqgm-sqlite，未安装时自动回落主插件内置 JSON 存储。 */
+    getAgentStore(): any;
+    makeDecisionId(): string;
+    emitModerationAction(payload: any): string;
     emitModerationApproval(payload: any): void;
     resolveModerationPolicy(session: any): {
         bannedWords: any;
@@ -425,7 +434,7 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
      * 短关键词（2~4 字）极易被无关文本凑齐（如「领导说…红色包装袋」凑出「领红包」），
      * 因此对短词要求更高的置信度；长词本身信息量足，门槛可放宽。
      */
-    minBannedWordConfidence(keywordLength: any): 1 | 0.55 | 0.6 | 0.65 | 0.45;
+    minBannedWordConfidence(keywordLength: any): 1 | 0.65 | 0.55 | 0.6 | 0.45;
     subsequenceMatch(text: any, keyword: any): {
         start: any;
         end: any;
@@ -541,6 +550,27 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
      * 记忆查询紧跟在记忆保存之后；冒号后留一个空行，避免标题与条目挤在一起。
      */
     sendCommandMenu(session: any): Promise<void>;
+    /** 群娱乐互动开关状态 */
+    isFunInteractionEnabled(): boolean;
+    /** 获取娱乐冷却状态 */
+    getFunCooldown(): import("./ai/tools/qq-actions").FunCooldownState;
+    _funCooldown: import("./ai/tools/qq-actions").FunCooldownState;
+    /** 解析指令目标 QQ（优先 @，其次首个数字参数） */
+    resolveTargetFromArgs(rest: any, mentions: any): {
+        target: string;
+        tail: string;
+    };
+    execMemberQueryCommand(session: any, rest: any): Promise<boolean>;
+    execGroupInfoCommand(session: any, rest: any): Promise<boolean>;
+    execNoticeCommand(session: any, rest: any): Promise<boolean>;
+    execWholeBanCommand(session: any, rest: any): Promise<boolean>;
+    execEssenceCommand(session: any, rest: any): Promise<boolean>;
+    execCardCommand(session: any, rest: any, mentions: any): Promise<boolean>;
+    execGroupNameCommand(session: any, rest: any): Promise<boolean>;
+    execTitleCommand(session: any, rest: any, mentions: any): Promise<boolean>;
+    execReactCommand(session: any, rest: any): Promise<boolean>;
+    execPokeCommand(session: any, rest: any, mentions: any): Promise<boolean>;
+    execLikeCommand(session: any, rest: any, mentions: any): Promise<boolean>;
     /** 自定义指令集：列出当前生效的自定义命令；没有配置时明确提示暂无指令 */
     sendCustomCommandList(session: any): Promise<void>;
     /**
@@ -583,100 +613,63 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
     handleBanCommand(session: any): Promise<boolean>;
     handleGroupModeration(session: any): Promise<void>;
     /**
+     * 为所有群聊对话提供只读查询工具（find_group_member / query_group_info）
+     * 以及受「娱乐设置」开关控制的互动娱乐工具（react_message / poke_member / send_like）。
+     */
+    buildChatCommonTools(session: any, record: any): Promise<{
+        tools: import("./ai/tools/types").ToolDefinition<Record<string, any>>[];
+        readToolsEnabled: boolean;
+        funToolsEnabled: boolean;
+    }>;
+    /**
      * 为群主 / 管理员 / 插件主人的群聊对话提供受控群管工具。
      * 普通成员对话绝不挂载，防止提示词注入越权。
      */
-    buildChatAdminTools(session: any): Promise<({
-        name: string;
-        description: string;
-        parameters: {
-            type: string;
-            properties: {
-                keyword: {
-                    type: string;
-                    description: string;
-                };
-                target_qq?: undefined;
-                minutes?: undefined;
-                reason?: undefined;
-                message_id?: undefined;
-            };
-            required: string[];
-        };
-        execute: (args: any) => Promise<string>;
-    } | {
-        name: string;
-        description: string;
-        parameters: {
-            type: string;
-            properties: {
-                target_qq: {
-                    type: string;
-                    description: string;
-                };
-                minutes: {
-                    type: string;
-                    description: string;
-                };
-                reason: {
-                    type: string;
-                    description: string;
-                };
-                keyword?: undefined;
-                message_id?: undefined;
-            };
-            required: string[];
-        };
-        execute: (args: any) => Promise<string>;
-    } | {
-        name: string;
-        description: string;
-        parameters: {
-            type: string;
-            properties: {
-                target_qq: {
-                    type: string;
-                    description: string;
-                };
-                reason: {
-                    type: string;
-                    description: string;
-                };
-                keyword?: undefined;
-                minutes?: undefined;
-                message_id?: undefined;
-            };
-            required: string[];
-        };
-        execute: (args: any) => Promise<string>;
-    } | {
-        name: string;
-        description: string;
-        parameters: {
-            type: string;
-            properties: {
-                message_id: {
-                    type: string;
-                    description: string;
-                };
-                reason: {
-                    type: string;
-                    description: string;
-                };
-                keyword?: undefined;
-                target_qq?: undefined;
-                minutes?: undefined;
-            };
-            required: string[];
-        };
-        execute: (args: any) => Promise<string>;
-    })[]>;
+    buildChatAdminTools(session: any): Promise<import("./ai/tools/types").ToolDefinition<Record<string, any>>[]>;
     /** 清理过期踢人审批单并上报监控 */
     flushExpiredKickApprovals(): void;
     /** 处理管理员/群主/插件主人的踢人审批（支持 `[approve]/[reject] #K101` 或引用审批消息回复“同意/拒绝”）。 */
     handleKickApprovalMessage(session: any): Promise<boolean>;
+    /** 群内管理员一键撤销历史决策：`[undo] #D261211-XXXXXX [理由]`（省略编号则撤销本群最近一条）。 */
+    handleUndoDecisionMessage(session: any): Promise<boolean>;
+    /** 群内管理员手动撤回：引用目标消息回复 `[recall] [理由]`，撤回后记为人工漏放样本（source=human, upheld）。 */
+    handleRecallDecisionMessage(session: any): Promise<boolean>;
+    /** 受控撤回指定消息（群内 `[recall]` 与 WebUI 一键撤回共用）。 */
+    recallMessageById(groupId: any, messageId: any, options?: {}): Promise<{
+        ok: boolean;
+        message: string;
+        decisionId?: undefined;
+    } | {
+        ok: boolean;
+        decisionId: string;
+        message: string;
+    }>;
+    /** 执行受控决策回滚（群内 `[undo]` 与 WebUI 一键撤销共用），写入 outcomes(revoked) 并触发异步误判反思。 */
+    rollbackDecision(decisionId: any, options?: {}): Promise<{
+        ok: boolean;
+        message: string;
+        decision?: undefined;
+        actions?: undefined;
+    } | {
+        ok: boolean;
+        decision: any;
+        message: string;
+        actions?: undefined;
+    } | {
+        ok: boolean;
+        decision: any;
+        actions: string[];
+        message: string;
+    }>;
+    /** 异步误判反思：不阻塞主流程，受每群每小时限流保护，沉淀的经验可随时软失效。 */
+    scheduleRevocationReflection(decision: any, revokeReason: any): void;
+    /**
+     * 按需收集本群命中当前待审文本的「误判反思 / 群内黑话」记忆（未命中返回 []，常态 +0 token）。
+     */
+    collectModerationContextNotes(groupId: any, text: any): Promise<string[]>;
+    flushGroupModerationBatch(groupId: any): Promise<boolean>;
     /** 规则粗筛未命中时的 AI 语义/谐音补漏管控。返回 true 表示已处置，不再走复读/闲聊。 */
-    handleAiModeration(session: any, policy: any): Promise<boolean>;
+    handleAiModeration(session: any, policy: any, extra?: {}): Promise<boolean>;
     /**
      * 待审入群申请的落盘文件路径。
      * 与 Memory.md 同目录（ctx.baseDir），可用 Koishi 控制台「探索器 Explorer」直接查看。
@@ -789,4 +782,6 @@ export function paginateMemoryList(blocks: string[], rawPage?: string | number, 
 };
 import koishi_1 = require("koishi");
 import { KickApprovalStore } from "./ai/moderation/approval";
+import { ReflectionRateLimiter } from "./ai/agent/reflection";
+import { BuiltinAgentStore } from "./ai/agent/builtin-store";
 import { AiEngine } from "./ai/engine";

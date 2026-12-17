@@ -58,6 +58,7 @@ export const Config = Schema.intersect([
             aiPseudoRandomStep: Schema.number().min(0).max(1).step(0.001).description('该群伪随机每次未命中增加的概率（留空跟随全局）。'),
             aiMinReplyIntervalSeconds: Schema.natural().description('该群模型调用冷却（秒；留空跟随全局 aiMinReplyIntervalSeconds）。'),
             aiCooldownNotice: Schema.boolean().description('该群被 @ 但处于冷却时是否提示还剩多久（留空跟随全局）。'),
+            aiDailyGroupTokenLimit: Schema.natural().description('该群每日 Token 硬上限（0 或留空跟随全局；超额后自动降级为无工具单轮与纯规则模式）。'),
         })).role('table').default([]).description('按群覆盖策略（AI 回复、违禁词、白名单、禁止项、自动管控、入群审核、黑名单；未命中群号时使用全局默认）。'),
         enableAutoMute: Schema.boolean().default(false).description('启用自动禁言：成员在统计窗口内累计违规达到阈值后自动禁言。'),
         autoMuteViolationThreshold: Schema.natural().default(3).description('触发自动禁言所需的累计违规次数。'),
@@ -75,6 +76,8 @@ export const Config = Schema.intersect([
         aiModerationAllowKickPropose: Schema.boolean().default(true).description('是否允许 AI 发起踢人审批单（AI 永不直接踢人，需管理员/群主/插件主人审批）。'),
         aiModerationApprovalTtlMinutes: Schema.natural().min(1).max(120).default(10).description('踢人审批单有效期（分钟），超时自动失效。'),
         aiModerationUserCooldownSeconds: Schema.natural().min(0).max(600).default(30).description('同一成员触发 AI 管控后的防连环冷却（秒）。'),
+        aiModerationBatchWindowMs: Schema.natural().min(0).max(30000).default(6000).description('普通纯文本群聊的 AI 管控微攒批窗口（毫秒，默认 6000；满 5 条或到期合并为 1 次调用；带链接/卡片/疑似词仍 0ms 单审；填 0 关闭微攒批）。'),
+        aiBackgroundDisableThinking: Schema.boolean().default(true).description('后台轻量任务（AI 管控 / 记忆自动归纳 / 误判反思）默认关闭推理模型的长思考链，节省输出思考 Token（群聊正常对话不受影响）。'),
     }).description('消息管控'),
     Schema.object({
         enableMemory: Schema.boolean().default(true).description('启用记忆库：群内发送 [memory] 内容 保存，[memory] search 关键词 查询、[memory] delete 关键词 删除，AI 回复可引用。'),
@@ -114,6 +117,8 @@ export const Config = Schema.intersect([
         ]).default('builtin').description('存储后端。切到 qqgm-sqlite 后，记忆库、黑名单、违禁词/强关键词/白名单词统一走 qqgm-sqlite；未检测到该插件时自动回退内置存储。'),
     }).description('数据库'),
     Schema.object({
+        enableFunInteractionTools: Schema.boolean().default(true).description('启用群娱乐互动（贴表情 [react]、戳一戳 [poke]、资料卡点赞 [like]）：开启后 AI 可结合语境或群友对话自主调用，群友也可用指令触发；关闭后全部禁用。'),
+        funInteractionCooldownSeconds: Schema.natural().min(0).max(300).default(15).description('群娱乐互动冷却时间（秒），防止被刷屏频繁调用贴表情/戳一戳/点赞。'),
         enableSelfGag: Schema.boolean().default(true).description('启用口球娱乐：普通成员对自己使用 mute/gag 时随机 1~60 分钟禁言。'),
         enableUnauthorizedMutePunish: Schema.boolean().default(true).description('启用违规惩罚：普通成员反复尝试禁言他人时禁言本人。'),
         unauthorizedMuteAttemptThreshold: Schema.natural().default(2).description('触发惩罚所需的违规禁言次数。'),
@@ -216,6 +221,9 @@ export const Config = Schema.intersect([
         aiEnableFollowupAfterMention: Schema.boolean().default(true).description('点名触发后，是否跟随该用户一段时间继续对话。'),
         aiFollowupWindowSeconds: Schema.natural().default(120).description('点名后跟随该用户的持续时间（秒）。'),
         aiFollowupMaxTurns: Schema.natural().default(3).description('一次点名会话最多继续回复轮数。'),
+        aiAgenticMemoryEnabled: Schema.boolean().default(true).description('启用 Agentic Memory：常驻仅注入薄底色记忆，把 search_memory / search_history / get_user_risk_summary 作为工具交给模型自主按需调用。'),
+        aiContextChunked: Schema.boolean().default(true).description('启用双水位块级裁剪 + 稳定 seq 索引：未达高水位不裁头部以吃满模型前缀缓存，满载时按话题/时间断点整块归档写记忆。'),
+        aiDailyGroupTokenLimit: Schema.natural().default(0).description('单群每日 Token 硬上限（0 表示不限；超额后自动降级为无工具单轮回复与纯本地规则审核）。'),
     }).description('AI 回复'),
     Schema.object({
         allowedUserIds: Schema.array(String).role('table').default([]).description('允许直接使用群管理命令的账号 ID 白名单。命中即通过，不再校验群内角色。'),

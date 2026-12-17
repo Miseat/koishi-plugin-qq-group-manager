@@ -30,13 +30,13 @@ import {
   normalizeMemoryCategory,
 } from './learn';
 import { decideTrigger } from './trigger';
-import { buildReplyPrompt, buildUserPrompt, renderRecordLine } from './prompt';
+import { buildReplyPrompt, buildSystemPrompt, buildUserPrompt, renderRecordLine } from './prompt';
 import { ChatProvider } from './provider';
 import { pickImages, resolveImages } from './vision';
 import { selectMemoryBlocks, splitMemoryBlocks, tokenizeForMatch } from './memory';
 import { selectContext, type MemoryAnchor } from './pools';
 import { NameResolver, MemberIdentity } from '../core/names';
-import { renderMessage, RenderedImage, RenderedQuote, truncate } from '../core/text';
+import { parseCardPayload, renderMessage, RenderedImage, RenderedQuote, truncate } from '../core/text';
 import { findGroupRule } from '../core/group-rule';
 import { AiHookRegistry, AiHookContext } from './hooks';
 import { parseReplyTarget, resolveReplyTarget } from './reply-target';
@@ -47,8 +47,22 @@ import {
   WebSearchMode,
 } from './websearch';
 import { runToolLoop } from './tools/loop';
+import { detectUnverifiedActionClaim } from './agent/action-guard';
+import { classifyIntent } from './agent/intent-router';
+import { GroupBudgetGuard } from './agent/budget-guard';
+import {
+  detectDialogueReflectionSignal,
+  reflectOnDialogue,
+  ReflectionRateLimiter,
+} from './agent/reflection';
+import {
+  createAgentMemoryTools,
+  extractTopicCandidate,
+  selectThinBaselineMemories,
+} from './tools/agent-memory';
 import { createWebSearchTool } from './tools/web-search';
 import { createReadWebpageTool } from './tools/read-webpage';
+import { createSendMessageTool, protectAtTags, restoreAtTags } from './tools/qq-actions';
 import type { ToolDefinition } from './tools/types';
 
 /** AI 回复的拟人总时长（黑盒，不暴露配置）：从收到消息到发出，落在 2–6 秒。 */
@@ -67,7 +81,7 @@ export interface AiHost {
   extractImages(session: any): RenderedImage[];
   fetchQuotedImages?(session: any, quote: any): Promise<RenderedImage[]>;
   resolveImage(ref: string, session: any): Promise<string>;
-  sendReply(session: any, text: string, options?: { quoteId?: string }): Promise<void>;
+  sendReply(session: any, text: string, options?: { quoteId?: string; allowAtAll?: boolean }): Promise<void>;
   /** 发送系统提示（不引用、不进入 AI 上下文），用于冷却提示等 */
   sendNotice?(session: any, text: string): Promise<void>;
   /** 写入自动归纳记忆：add = 新条目；remove = 需要被压缩替换掉的旧条目 */
@@ -131,9 +145,10 @@ function usageText(usage: any): string {
   return parts.join(',');
 }
 
-function clipReply(text: string, maxChars: number): string {  const max = Math.max(20, maxChars || 120);
+function clipReply(text: string, maxChars: number): string {
+  const max = Math.max(20, maxChars || 120);
   if (text.length <= max) return text;
-  const slice = text.slice(0, max);
+  const slice = text.slice(0, max).replace(/<at\b[^>]*$/i, '');
   const boundary = Math.max(
     slice.lastIndexOf('。'),
     slice.lastIndexOf('！'),
@@ -211,6 +226,10 @@ export class AiEngine {
   /** 状态持久化：退出/定时把上下文与待归纳桶写到 data/qqgm-ai-state.json */
   private persistEnabled = true;
   private persistTimer: any = null;
+  /** 按群日预算硬上限守护 */
+  readonly budgetGuard = new GroupBudgetGuard();
+  /** 对话反思限流器（每群每小时最多 6 次） */
+  private readonly dialogueReflectionLimiter = new ReflectionRateLimiter(6);
 
   constructor(host: AiHost, deps: AiDeps = {}) {
     this.host = host;
@@ -267,6 +286,8 @@ export class AiEngine {
       atBot: !!record.atBot,
       self: !!record.self,
       at: Number(record.at) || 0,
+      seq: Number(record.seq) > 0 ? Number(record.seq) : undefined,
+      topicId: record.topicId ? String(record.topicId) : undefined,
       command: record.command ? true : undefined,
     };
   }
@@ -296,6 +317,8 @@ export class AiEngine {
       atBot: !!raw.atBot,
       self: !!raw.self,
       at: Number(raw.at) || 0,
+      seq: Number(raw.seq) > 0 ? Number(raw.seq) : undefined,
+      topicId: raw.topicId ? String(raw.topicId) : undefined,
       command: !!raw.command,
     };
   }
@@ -335,6 +358,13 @@ export class AiEngine {
       if (followup && Number(followup.expiresAt) > now && typeof followup.userId === 'string') {
         st.followup = followup as FollowupState;
       }
+      if (Array.isArray(item.thread)) {
+        for (const entry of item.thread) {
+          if (entry && Number(entry.expiresAt) > now && typeof entry.summary === 'string') {
+            st.pushThreadEntry(entry);
+          }
+        }
+      }
       st.records = (Array.isArray(item.records) ? item.records : [])
         .map((record: any) => this.reviveRecord(record))
         .filter((record: ChatRecord | null): record is ChatRecord => !!record)
@@ -342,6 +372,8 @@ export class AiEngine {
       if (st.records.length > this.contextWindow) {
         st.records = st.records.slice(-this.contextWindow);
       }
+      const maxSeq = st.records.reduce((m, r) => Math.max(m, Number(r.seq) || 0), 0);
+      if (maxSeq > 0) st.nextLocalSeq = maxSeq + 1;
       if (!st.records.length) {
         st.counter = 0;
         st.followup = null;
@@ -406,6 +438,7 @@ export class AiEngine {
         lastCooldownNoticeAt: st.lastCooldownNoticeAt,
         randomBoost: st.randomBoost,
         followup: st.followup,
+        thread: st.thread.filter((it) => Number(it.expiresAt) > this.now()),
         records: st.records.map((record) => this.slimRecord(record)),
       };
     }
@@ -590,11 +623,55 @@ export class AiEngine {
       at: Number(session.timestamp) || this.now(),
     };
 
-    const evicted = state.push(record, contextWindow);
+    this.persistMessageAndTopic(session, record);
+    const useChunked = this.config.aiContextChunked !== false;
+    const evicted = useChunked
+      ? state.pushChunked(record, {
+        highWatermark: contextWindow,
+        lowWatermark: Math.max(6, Math.round(contextWindow * 0.65)),
+        maxChars: Math.max(0, Number(this.config.aiContextMaxChars ?? 12000)),
+      })
+      : state.push(record, contextWindow);
     this.emitEvicted(evicted, key, session);
     state.counter += 1;
     this.schedulePersist();
     return record;
+  }
+
+  /** 非阻塞落库群历史消息与更新话题生命周期状态机，并将稳定 seq 与 topicId 回绑到 record */
+  private persistMessageAndTopic(session: any, record: ChatRecord): void {
+    try {
+      const gid = String(session?.guildId || '').trim();
+      if (!gid || !record?.text || record.command) return;
+      const agentStore = typeof (this.host as any)?.getAgentStore === 'function'
+        ? (this.host as any).getAgentStore()
+        : null;
+      if (!agentStore) return;
+      const candidate = extractTopicCandidate(record.text);
+      let topicId = '';
+      if (typeof agentStore.updateTopicState === 'function') {
+        const topic = agentStore.updateTopicState(gid, candidate
+          ? { topicKey: candidate.topicKey, name: candidate.name, keywords: candidate.keywords, now: record.at || this.now() }
+          : { now: record.at || this.now() });
+        if (topic?.topic_key) topicId = String(topic.topic_key);
+      }
+      if (topicId) record.topicId = topicId;
+      if (typeof agentStore.recordMessage === 'function') {
+        const saved = agentStore.recordMessage({
+          groupId: gid,
+          messageId: record.id,
+          userId: record.userId,
+          userName: record.name,
+          content: record.text,
+          topicId,
+          inContext: 1,
+          createdAt: record.at || this.now(),
+        });
+        if (saved && Number(saved.seq) > 0) record.seq = Number(saved.seq);
+      }
+    } catch {
+      /* 历史落库异常不影响主消息链路 */
+    }
   }
 
   /** 追加一条系统注记（复读等），不进计数、不触发 */
@@ -949,8 +1026,9 @@ export class AiEngine {
         system: prompt.system,
         user: prompt.user,
         temperature: 0.3,
-        maxTokens: 800,
+        maxTokens: 400,
         model: String(cfg.memoryLearnModel || "").trim() || undefined,
+        disableThinking: cfg.aiBackgroundDisableThinking !== false,
       }, { kind: 'memory', groupId: String(scope.id), trigger: 'summarize' });
       if (!result || !result.ok) {
         this.host.logger?.warn?.(`[memory-learn] 归纳调用失败: ${result && result.error}`);
@@ -986,10 +1064,17 @@ export class AiEngine {
       return null;
     }
 
+    const seqs = records
+      .map((r: any) => Number(r?.seq || 0))
+      .filter((n: number) => n > 0);
+    const sourceSeqs = seqs.length
+      ? (Math.min(...seqs) === Math.max(...seqs) ? `${seqs[0]}` : `${Math.min(...seqs)}-${Math.max(...seqs)}`)
+      : '';
+
     const savedList: Array<{ text: string; consolidated: boolean; removed: number; category: string }> = [];
     for (const entry of accepted) {
       try {
-        savedList.push(await this.saveLearnedMemory(kind, scope, entry.text, entry.category));
+        savedList.push(await this.saveLearnedMemory(kind, scope, entry.text, entry.category, sourceSeqs));
       } catch (error: any) {
         this.host.logger?.warn?.(`[memory-learn] 写入失败（${entry.category}）: ${String(error)}`);
       }
@@ -1024,6 +1109,7 @@ export class AiEngine {
     scope: any,
     text: string,
     category = "其他",
+    sourceSeqs = "",
   ): Promise<{ text: string; consolidated: boolean; removed: number; category: string }> {
     const cfg: any = this.config || {};
     const host: any = this.host;
@@ -1135,7 +1221,7 @@ export class AiEngine {
       }
     }
 
-    await host.commitAutoMemory(scope, { add: text, label: AUTO_MEMORY_LABEL, category: cat });
+    await host.commitAutoMemory(scope, { add: text, label: AUTO_MEMORY_LABEL, category: cat, topicId: cat, sourceSeqs });
     return { text, consolidated: false, removed: 0, category: cat };
   }
 
@@ -1157,6 +1243,7 @@ export class AiEngine {
       temperature: 0.2,
       maxTokens: Math.max(200, Math.min(500, maxChars * 5)),
       model: String(cfg.memoryLearnModel || "").trim() || undefined,
+      disableThinking: cfg.aiBackgroundDisableThinking !== false,
     }, { kind: 'memory', groupId: '', trigger: 'consolidate' });
     if (!result || !result.ok) {
       this.host.logger?.warn?.(`[memory-learn] 压缩调用失败: ${result?.error || "unknown"}`);
@@ -1277,6 +1364,10 @@ export class AiEngine {
       };
     }).filter((item) => item.text);
     if (!blocks.length) return { memories: [], blocks: [] };
+    if (this.config.aiAgenticMemoryEnabled !== false) {
+      const thin = selectThinBaselineMemories(rawBlocks, { maxItems: 3, maxTotalChars: 220 });
+      return { memories: thin, blocks };
+    }
     const recent = state.records.slice(-3).map((item) => item.text);
     const selected = selectMemoryBlocks(rawBlocks.map((item) => ({ ...item, text: memoryBlockBody(item.text) })), [record.text, ...recent], {
       limit: 3,
@@ -1351,6 +1442,9 @@ export class AiEngine {
     // 语义判断交给模型：窗口内同用户的普通消息直接进入生成，由模型决定接不接
     const followup = !!followupState;
 
+    // 低成本对话反思触发检测（异步执行，绝不阻塞当前回复）
+    this.maybeTriggerDialogueReflection(session, state, record, mention, followup);
+
     const threshold = Math.max(1, Number(this.setting(session, 'aiMessageThreshold') ?? 15));
     const decision = decideTrigger({
       mode: (this.setting(session, 'aiReplyMode') || 'hybrid') as any,
@@ -1397,7 +1491,8 @@ export class AiEngine {
       const allowPass = !mention;
       const memory = await this.loadMemoryContext(record, state, session);
       const contextRecords = this.clampContext(state.records);
-      // 记忆库开启时，把上下文按长期记忆锚点分池，只挑相关的旧消息 + 最近几条。
+      // 块级裁剪模式（默认）保留完整连续前缀吃满 KV Cache，仅取轻量语气/话题提示；关闭时回退旧分池筛选。
+      const useChunkedPrefix = this.config.aiContextChunked !== false;
       const pools = this.poolContextEnabled
         ? selectContext(contextRecords, memory.blocks, record, this.now(), {
           recentKeep: 6,
@@ -1405,31 +1500,149 @@ export class AiEngine {
           max: this.contextWindow,
         })
         : null;
+      const promptRecords = (!useChunkedPrefix && pools) ? pools.records : contextRecords;
       if (pools && this.debugPrompt) {
         this.host.logger.info(
           `[ai-pools] counts=${pools.counts.join('/')} kept=${pools.records.length}/${contextRecords.length}`
           + ` tone=${pools.current.tone} topic=${pools.current.topic} type=${pools.current.type}`,
         );
       }
-      const hookCtx: AiHookContext = {
+      const commonToolsBundle = typeof (this.host as any).buildChatCommonTools === 'function'
+        ? await (this.host as any).buildChatCommonTools(session, record)
+        : { tools: [], readToolsEnabled: false, funToolsEnabled: false };
+      const commonTools: ToolDefinition[] = Array.isArray(commonToolsBundle)
+        ? commonToolsBundle
+        : (Array.isArray(commonToolsBundle?.tools) ? commonToolsBundle.tools : []);
+      const readToolsEnabled = Boolean(!Array.isArray(commonToolsBundle) && commonToolsBundle?.readToolsEnabled);
+      const funToolsEnabled = Boolean(!Array.isArray(commonToolsBundle) && commonToolsBundle?.funToolsEnabled);
+
+      const baseAdminTools: ToolDefinition[] = typeof (this.host as any).buildChatAdminTools === 'function'
+        ? await (this.host as any).buildChatAdminTools(session)
+        : [];
+      const isAdmin = baseAdminTools.length > 0;
+      const intent = classifyIntent({
+        text: record.text,
+        mention,
+        followup,
+        isAdmin,
+        hasQuote: Boolean(record.quote?.id || record.quote?.text),
+      });
+      // 按角色稳定分层挂载：群主/管理员/主人对话直接挂载完整管理工具包，
+      // 不再用脆弱的关键词正则门控，既根治「换个说法就找不到工具」，又保持同角色工具列表稳定不抖动。
+      const adminTools: ToolDefinition[] = isAdmin
+        ? [
+          ...baseAdminTools,
+          {
+            name: 'summarize_memory',
+            description: '立即把本群尚未归纳或最近的聊天记录总结提炼为长期记忆并写入记忆库。仅在管理员/群主/主人明确要求归纳或总结记忆时调用。',
+            parameters: { type: 'object', properties: {} },
+            timeoutMs: 25000,
+            execute: async () => {
+              const res = await this.learnNow(session);
+              return JSON.stringify(res);
+            },
+          },
+          {
+            name: 'organize_memory',
+            description: '立即整理、合并与压缩本群已有的同类自动记忆（去重瘦身，不动手动录入记忆）。仅在管理员/群主/主人明确要求整理或压缩记忆时调用。',
+            parameters: { type: 'object', properties: {} },
+            timeoutMs: 25000,
+            execute: async () => {
+              const res = await this.organizeNow(session);
+              return JSON.stringify(res);
+            },
+          },
+        ]
+        : [];
+      this.log('agent-intent', {
+        intent: intent.intent,
+        confidence: intent.confidence,
+        reason: intent.reason,
+        suggestMemory: intent.suggestMemoryTool,
+        suggestAdmin: intent.suggestAdminTools,
+      }, session);
+
+      const hookCtx: AiHookContext & { intent?: string; tone?: string } = {
         session,
         groupId: String(session.guildId),
         mode: 'reply',
         current: record,
         recent: state.records.slice(-12),
+        intent: intent.intent,
+        tone: pools?.current?.tone,
       };
       const styleSections = this.clampStyle(await this.hooks.collectSections(hookCtx));
       const personaOverride = await this.hooks.collectPersonaOverride(hookCtx);
       const searchToolsEnabled = this.config.aiWebSearchEnabled !== false
         && String(this.config.aiWebSearchMode || 'auto') !== 'off';
-      const adminTools: ToolDefinition[] = typeof (this.host as any).buildChatAdminTools === 'function'
-        ? await (this.host as any).buildChatAdminTools(session)
+
+      const dailyLimit = Number(this.setting(session, 'aiDailyGroupTokenLimit') ?? this.config.aiDailyGroupTokenLimit ?? 0);
+      const budget = this.budgetGuard.check(String(session.guildId), dailyLimit, this.now());
+      if (budget.degraded && this.budgetGuard.shouldLogDegraded(String(session.guildId), this.now())) {
+        this.host.logger?.warn?.(
+          `[agent-budget] degraded guild=${session.guildId} used=${budget.usedTokens}/${budget.limitTokens}（当日超额，自动降级为无工具单轮模式）`,
+        );
+      }
+
+      const agenticMemoryEnabled = !budget.degraded
+        && this.config.aiAgenticMemoryEnabled !== false
+        && (this.config.enableMemory !== false || typeof (this.host as any).getAgentStore === 'function');
+      const scope = typeof (this.host as any).memoryScopeOf === 'function'
+        ? (this.host as any).memoryScopeOf(session)
+        : { kind: 'group', id: String(session.guildId || '') };
+      const memoryTools: ToolDefinition[] = agenticMemoryEnabled
+        ? createAgentMemoryTools({
+          groupId: String(session.guildId || ''),
+          scope,
+          qqgmDb: typeof (this.host as any).getQqgmDb === 'function' ? (this.host as any).getQqgmDb() : null,
+          agentStore: typeof (this.host as any).getAgentStore === 'function' ? (this.host as any).getAgentStore() : null,
+          readMemoryFile: (sc) => this.host.readMemoryFile(sc),
+          recentRecords: state.records,
+          now: this.now,
+        })
         : [];
+
+      const applyFiltersPreservingAt = async (text: string): Promise<string | null> => {
+        const { masked, tokens } = protectAtTags(text);
+        const out = await this.hooks.applyFilters(masked, hookCtx);
+        if (out == null) return null;
+        return restoreAtTags(out, tokens);
+      };
+
+      const sendMessageEnabled = !budget.degraded && (commonTools.length > 0 || adminTools.length > 0);
+      const sendMessageHandle = sendMessageEnabled
+        ? createSendMessageTool({
+          allowAtAll: isAdmin,
+          maxCalls: 3,
+          deliver: async ({ text: msgText, quoteId: msgQuoteId, allowAtAll: msgAllowAtAll }) => {
+            const cleanedPart = cleanReply(msgText, this.selfName);
+            if (!cleanedPart) return { ok: false, error: '正文为空' };
+            const filteredPart = await applyFiltersPreservingAt(cleanedPart);
+            if (filteredPart == null) return { ok: false, error: '消息被输出过滤器拦截' };
+            const finalPart = clipReply(filteredPart, this.maxReplyChars);
+            if (!finalPart) return { ok: false, error: '裁剪后正文为空' };
+            const partId = `self-${this.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            this.recordSelf(session, finalPart, partId);
+            try {
+              const sendOpts = (msgQuoteId || msgAllowAtAll)
+                ? { ...(msgQuoteId ? { quoteId: msgQuoteId } : {}), ...(msgAllowAtAll ? { allowAtAll: true } : {}) }
+                : undefined;
+              await this.host.sendReply(session, finalPart, sendOpts);
+              return { ok: true, sentText: finalPart };
+            } catch (err: any) {
+              this.removeSelfRecord(session, partId);
+              return { ok: false, error: String(err?.message || err || 'send-failed') };
+            }
+          },
+        })
+        : null;
+
+      const effectiveSearchToolsEnabled = !budget.degraded && searchToolsEnabled;
       const promptInput = {
         selfName: this.selfName,
         persona: personaOverride || this.personaPrompt,
         groupId: String(session.guildId),
-        records: pools ? pools.records : contextRecords,
+        records: promptRecords,
         current: record,
         mention,
         followup,
@@ -1438,11 +1651,17 @@ export class AiEngine {
         maxReplyChars: this.maxReplyChars,
         styleSections,
         webSearch: '',
-        webSearchEnabled: searchToolsEnabled,
-        adminToolsEnabled: adminTools.length > 0,
-        tags: pools?.tags,
+        webSearchEnabled: effectiveSearchToolsEnabled,
+        readToolsEnabled: !budget.degraded && readToolsEnabled,
+        funToolsEnabled: !budget.degraded && funToolsEnabled,
+        sendMessageEnabled,
+        adminToolsEnabled: !budget.degraded && adminTools.length > 0,
+        allowAtAll: isAdmin,
+        agenticMemoryEnabled,
+        tags: useChunkedPrefix ? undefined : pools?.tags,
         toneHint: pools?.toneHint,
         topicLine: pools?.topicLine,
+        threadNotes: state.activeThreadNotes(this.now()),
       };
 
       const prompt = buildReplyPrompt(promptInput);
@@ -1452,8 +1671,11 @@ export class AiEngine {
 
       const images = await this.collectImages(session, record, state);
       const allTools: ToolDefinition[] = [
-        ...(searchToolsEnabled ? this.buildSearchTools(session) : []),
-        ...adminTools,
+        ...(effectiveSearchToolsEnabled ? this.buildSearchTools(session) : []),
+        ...memoryTools,
+        ...(!budget.degraded ? commonTools : []),
+        ...(sendMessageHandle ? [sendMessageHandle.tool] : []),
+        ...(!budget.degraded ? adminTools : []),
       ];
       const result = allTools.length
         ? await runToolLoop(
@@ -1480,13 +1702,28 @@ export class AiEngine {
               logger: this.host.logger,
             },
             onToolExecuted: (entry) => {
+              let toolOk = entry.ok;
+              let toolError = entry.error;
+              if (entry.ok && entry.resultSnippet && entry.resultSnippet.startsWith('{')) {
+                try {
+                  const parsed = JSON.parse(entry.resultSnippet);
+                  if (parsed && typeof parsed === 'object' && parsed.ok === false) {
+                    toolOk = false;
+                    toolError = String(parsed.error || parsed.message || 'tool-returned-false').slice(0, 120);
+                  }
+                } catch { /* snippet may be truncated */ }
+              }
+              const argsPreview = (() => {
+                try { return JSON.stringify(entry.args || {}).slice(0, 100); } catch { return ''; }
+              })();
               this.log('ai-tool', {
                 tool: entry.name,
                 round: entry.round,
-                ok: entry.ok,
+                ok: toolOk,
                 durationMs: entry.durationMs,
                 resultChars: entry.resultChars,
-                error: entry.error,
+                args: argsPreview,
+                error: toolError,
               }, session);
             },
           },
@@ -1522,9 +1759,73 @@ export class AiEngine {
         );
       }
 
-      const raw = String(result.text || '').trim();
+      let finalResult: any = result;
+      let raw = String(finalResult.text || '').trim();
+      const guardTools: ToolDefinition[] = [
+        ...(!budget.degraded ? commonTools : []),
+        ...(!budget.degraded ? adminTools : []),
+      ];
+      if (guardTools.length > 0 && raw) {
+        const claim = detectUnverifiedActionClaim(raw, finalResult.traces || []);
+        if (claim.claimed) {
+          this.host.logger?.warn?.(
+            `[agent-guard] 检测到嘴上声称执行(${claim.actionKind})但未调用工具，触发补救工具轮 | guild=${session.guildId ?? '?'}`,
+          );
+          const retry = await runToolLoop(
+            (req) => this.callModel(req, {
+              kind: 'reply',
+              traceId: `${traceId}-guard`,
+              groupId: String(session.guildId),
+              trigger: 'action-guard-retry',
+            }),
+            {
+              system: `${prompt.system}\n\n【强制校验】你刚才的草稿回复声称已执行管理、互动或记忆维护操作，但本轮实际并未调用任何对应工具！请立即调用对应的受控工具（delete_message / mute_member / unmute_member / propose_kick / send_group_notice / manage_group_extra / react_message / poke_member / send_like / summarize_memory / organize_memory）真正执行，再根据真实工具返回结果作答；若无法执行或没有权限，必须如实说明，严禁嘴上声称已执行。`,
+              user: `${prompt.user}\n\n（你刚才未调工具的草稿回复：${raw}）`,
+              tools: guardTools,
+              toolChoice: 'auto',
+              temperature: 0.2,
+              maxTokens: Number(this.config.aiMaxOutputTokens ?? 400),
+              maxRounds: 2,
+              deadlineMs: 8000,
+              context: {
+                groupId: String(session.guildId),
+                userId: String(session.userId || ''),
+                traceId: `${traceId}-guard`,
+                logger: this.host.logger,
+              },
+            },
+          );
+          if (retry.ok && retry.text) {
+            finalResult = retry;
+            raw = String(retry.text || '').trim();
+          }
+          const stillClaimed = detectUnverifiedActionClaim(raw, finalResult.traces || []);
+          if (stillClaimed.claimed) {
+            raw = stillClaimed.actionKind === 'memory'
+              ? '未实际调用记忆整理工具执行操作（请直接发送 [memory] organize 或 [memory] summarize 触发）。'
+              : (stillClaimed.actionKind === 'fun'
+                ? '未实际调用互动工具执行操作，请重试或检查是否开启了群娱乐设置。'
+                : '未实际调用群管工具执行操作（请使用对应指令或明确指定目标再试）。');
+          }
+        }
+      }
+      const sentViaTool = sendMessageHandle ? sendMessageHandle.getSentTexts() : [];
       if (!raw || PASS_RE.test(raw)) {
+        if (sentViaTool.length > 0) {
+          this.resetActiveCounter(state, mention, followup);
+          this.log('ai-reply', {
+            ok: true,
+            trigger: decision.reason,
+            viaTool: true,
+            toolSentCount: sentViaTool.length,
+            latencyMs: this.now() - startedAt,
+            tokens: usageText(finalResult.usage),
+            preview: truncate(sentViaTool[sentViaTool.length - 1], 60),
+          }, session);
+          return;
+        }
         if (followup) state.followup = null;
+        state.lastPass = { userId: String(record.userId || ''), text: String(record.text || '').slice(0, 120), at: this.now() };
         this.resetActiveCounter(state, mention, followup);
         this.log('ai-pass', {
           by: 'model',
@@ -1537,7 +1838,21 @@ export class AiEngine {
       // 模型可以用 <reply to="#索引"> 指定回复哪一条；不指定就默认当前消息
       const parsed = parseReplyTarget(raw);
       if (!parsed.text || PASS_RE.test(parsed.text)) {
+        if (sentViaTool.length > 0) {
+          this.resetActiveCounter(state, mention, followup);
+          this.log('ai-reply', {
+            ok: true,
+            trigger: decision.reason,
+            viaTool: true,
+            toolSentCount: sentViaTool.length,
+            latencyMs: this.now() - startedAt,
+            tokens: usageText(finalResult.usage),
+            preview: truncate(sentViaTool[sentViaTool.length - 1], 60),
+          }, session);
+          return;
+        }
         if (followup) state.followup = null;
+        state.lastPass = { userId: String(record.userId || ''), text: String(record.text || '').slice(0, 120), at: this.now() };
         this.resetActiveCounter(state, mention, followup);
         this.log('ai-pass', {
           by: 'model',
@@ -1601,7 +1916,7 @@ export class AiEngine {
       }
 
       const renderStartedAt = this.now();
-      const filtered = await this.hooks.applyFilters(cleaned, hookCtx);
+      const filtered = await applyFiltersPreservingAt(cleaned);
       if (filtered == null) {
         this.resetActiveCounter(state, mention, followup);
         this.log('ai-pass', {
@@ -1613,7 +1928,7 @@ export class AiEngine {
       }
 
       const finalText = clipReply(filtered, this.maxReplyChars);
-      if (!finalText) {
+      if (!finalText || sentViaTool.includes(finalText)) {
         this.resetActiveCounter(state, mention, followup);
         return;
       }
@@ -1654,7 +1969,10 @@ export class AiEngine {
       const sendStartedAt = this.now();
       let sendError: any = null;
       try {
-        await this.host.sendReply(session, finalText, quoteId ? { quoteId } : undefined);
+        const sendOpts = (quoteId || isAdmin)
+          ? { ...(quoteId ? { quoteId } : {}), ...(isAdmin ? { allowAtAll: true } : {}) }
+          : undefined;
+        await this.host.sendReply(session, finalText, sendOpts);
       } catch (error: any) {
         sendError = error;
         this.removeSelfRecord(session, selfId);
@@ -1678,6 +1996,8 @@ export class AiEngine {
 
       if (mention) this.startFollowup(state, record);
       else if (followup && state.followup) this.bumpFollowup(state, record);
+      this.recordWorkingThread(state, record, finalText, Array.isArray(finalResult?.traces) ? finalResult.traces : []);
+      this.schedulePersist();
 
       this.log('ai-reply', {
         ok: true,
@@ -1704,6 +2024,176 @@ export class AiEngine {
       state.inFlight = false;
       this.schedulePersist();
     }
+  }
+
+  /** 清洗外部文本，移除控制符与换行，防止跨轮工作记忆带入提示词注入 */
+  private sanitizeThreadField(text: string, maxChars = 48): string {
+    return String(text || '')
+      .replace(/[\r\n\t]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, maxChars);
+  }
+
+  /** 从外部不可信工具（web_search / read_webpage）中仅提取结构化字段（query / title / url），绝不直接截取网页正文 */
+  private extractStructuredToolSummary(trace: any): { summary: string; urls: string[] } {
+    const name = String(trace?.name || '');
+    const args = trace?.args || {};
+    const rawSnippet = String(trace?.resultSnippet || '');
+    const urls: string[] = [];
+    const pushUrl = (u: string) => {
+      const clean = String(u || '').trim().replace(/[),.;]+$/, '');
+      if (/^https?:\/\//i.test(clean) && urls.length < 2 && !urls.includes(clean)) urls.push(clean);
+    };
+    if (args.url) pushUrl(String(args.url));
+    for (const m of rawSnippet.match(/https?:\/\/[^\s"'<>)\]}]+/g) || []) pushUrl(m);
+
+    if (name === 'web_search' || name === 'read_webpage') {
+      let title = '';
+      try {
+        const parsed = JSON.parse(rawSnippet);
+        if (typeof parsed?.title === 'string') title = parsed.title;
+        else if (Array.isArray(parsed?.results) && parsed.results[0]?.title) title = String(parsed.results[0].title);
+      } catch {
+        const mTitle = /(?:"title"|标题)\s*[:：]\s*"?([^"\n,，]{2,40})/.exec(rawSnippet);
+        if (mTitle) title = mTitle[1];
+      }
+      const queryHint = this.sanitizeThreadField(String(args.query || args.url || ''), 36);
+      const titleHint = this.sanitizeThreadField(title, 36);
+      const summary = titleHint
+        ? `${name}(${queryHint || '检索'}) 命中标题「${titleHint}」`
+        : `${name}(${queryHint || '检索'}) 已返回外部结果`;
+      return { summary, urls };
+    }
+
+    // 内部受控工具（search_memory / search_history / get_user_risk_summary）：同样只留精简结构化摘要
+    const argHint = this.sanitizeThreadField(String(args.query || args.keyword || args.topic || args.user_id || ''), 36);
+    let countHint = '';
+    try {
+      const parsed = JSON.parse(rawSnippet);
+      const n = parsed?.count ?? parsed?.items?.length ?? parsed?.messages?.length;
+      if (Number.isFinite(Number(n))) countHint = `命中 ${Number(n)} 条`;
+    } catch { /* ignore */ }
+    return {
+      summary: `${name}(${argHint || '查询'})${countHint ? `：${countHint}` : '：已完成'}`,
+      urls,
+    };
+  }
+
+  /** 提炼本轮工具结论/链接与未完事项写入跨轮对话线程（放 user 尾部，不破坏前缀缓存） */
+  private recordWorkingThread(state: GroupState, record: ChatRecord, replyText: string, traces: any[]): void {
+    const now = this.now();
+    const expiresAt = now + 30 * 60_000;
+    const usefulTools = new Set(['web_search', 'read_webpage', 'search_memory', 'search_history', 'get_user_risk_summary']);
+    const hitTraces = (traces || []).filter((t) => t && t.ok && usefulTools.has(String(t.name || '')));
+    if (hitTraces.length) {
+      const urls: string[] = [];
+      const parts: string[] = [];
+      for (const t of hitTraces.slice(-2)) {
+        const item = this.extractStructuredToolSummary(t);
+        for (const u of item.urls) {
+          if (urls.length < 2 && !urls.includes(u)) urls.push(u);
+        }
+        if (item.summary) parts.push(item.summary);
+      }
+      if (parts.length) {
+        state.pushThreadEntry({
+          kind: 'tool',
+          userId: record.userId,
+          summary: parts.join('；').slice(0, 140),
+          urls,
+          at: now,
+          expiresAt,
+        });
+      }
+    }
+    const cleanReplyText = this.sanitizeThreadField(replyText, 90);
+    if (/(等下|稍后|下一步|要不要继续|需要我再|我给你找|发给你|先看这个|还有个)/.test(cleanReplyText)) {
+      const urls = (String(replyText || '').match(/https?:\/\/[^\s"'<>)\]}]+/g) || []).slice(0, 2);
+      state.pushThreadEntry({
+        kind: 'pending',
+        userId: record.userId,
+        summary: `上轮回复「${cleanReplyText}」`,
+        urls,
+        at: now,
+        expiresAt,
+      });
+    }
+  }
+
+  /** 对话纠错/误跳过追问异步反思：带限流、source=reflection 隔离与防重写护栏 */
+  private maybeTriggerDialogueReflection(
+    session: any,
+    state: GroupState,
+    record: ChatRecord,
+    mention: boolean,
+    followup: boolean,
+  ): void {
+    const groupId = String(session?.guildId || '');
+    if (!groupId) return;
+    const lastBot = [...state.records].reverse().find((r) => r.self && r.text)?.text || '';
+    const quotedBotReply = record.quote?.userId && record.quote.userId === String(session?.selfId || '')
+      ? record.quote.text
+      : (record.quote?.name && record.quote.name === this.selfName ? record.quote.text : '');
+    const signal = detectDialogueReflectionSignal({
+      text: record.text,
+      userId: record.userId,
+      mention,
+      followup,
+      quotedBotReply,
+      lastBotReply: lastBot,
+      lastPass: state.lastPass,
+      now: this.now(),
+    });
+    if (!signal) return;
+    if (signal.trigger === 'pass_followup') state.lastPass = null;
+    if (!this.dialogueReflectionLimiter.allow(groupId, this.now())) return;
+
+    void (async () => {
+      try {
+        const res = await reflectOnDialogue(
+          (req) => this.callModel(req, { kind: 'reflection', groupId, trigger: signal.trigger }),
+          { groupId, signal, model: String(this.config.aiMemoryModel || this.config.aiModel || '') || undefined },
+        );
+        if (!res.ok || !res.shouldRemember || !res.note) return;
+        const scope = typeof (this.host as any).memoryScopeOf === 'function'
+          ? (this.host as any).memoryScopeOf(session)
+          : { kind: 'group', id: groupId };
+        const qqgmDb = typeof (this.host as any).getQqgmDb === 'function' ? (this.host as any).getQqgmDb() : null;
+        const label = `对话反思 · ${res.category}`;
+        if (qqgmDb?.memory?.add) {
+          // 若同分类下已有被纠正的旧反思，先软失效
+          try {
+            qqgmDb.memory.supersedeSimilar?.(scope, res.note, { category: res.category, threshold: 0.56 });
+          } catch { /* ignore */ }
+          const added = qqgmDb.memory.add(scope, {
+            content: res.note,
+            label,
+            category: res.category,
+            confidence: 0.65,
+            source: 'reflection',
+          });
+          if (!added) return;
+        } else {
+          const agentStore = typeof (this.host as any).getAgentStore === 'function'
+            ? (this.host as any).getAgentStore()
+            : null;
+          const added = agentStore?.addReflection?.({
+            groupId,
+            category: res.category,
+            label,
+            content: res.note,
+            trigger: signal.trigger,
+          });
+          if (!added) return;
+        }
+        this.emit('memory.updated', { groupId, source: 'reflection', trigger: signal.trigger });
+        this.emit('agent.updated', { groupId, source: 'reflection', trigger: signal.trigger });
+        this.host.logger?.info?.(`[agent-reflection] 对话反思已沉淀(${signal.trigger}) guild=${groupId}: ${res.note}`);
+      } catch (err: any) {
+        this.host.logger?.warn?.(`[agent-reflection] 对话反思异常: ${String(err?.message || err)}`);
+      }
+    })();
   }
 
   /** 发事件到 SDK 总线；监听器异常不能影响回复。 */
@@ -1758,6 +2248,9 @@ export class AiEngine {
     }
 
     const endedAt = this.now();
+    if (result?.usage) {
+      this.budgetGuard.recordUsage(groupId, result.usage, endedAt);
+    }
     this.emit('ai.request.end', {
       traceId,
       callId,
@@ -1853,11 +2346,29 @@ export class AiEngine {
     }
 
     const nowText = formatNowText(new Date(this.now()));
-    const system = [
-      `你是 QQ 群 ${groupId} 里的一个普通成员。`,
-      personaOverride || this.personaPrompt,
-      `现在是 ${nowText}。`,
-      '群里已经很久没人说话了。主动抛一个轻松、具体、能接话的话题，一句话。',
+    // 复用与 reply 完全一致的静态跨群 system 前缀，直接命中已有 KV Cache
+    const searchToolsEnabled = this.config.aiWebSearchEnabled !== false
+      && String(this.config.aiWebSearchMode || 'auto') !== 'off';
+    const agenticMemoryEnabled = this.config.aiAgenticMemoryEnabled !== false
+      && (this.config.enableMemory !== false || typeof (this.host as any).getAgentStore === 'function');
+    const idleSystem = buildSystemPrompt({
+      selfName: this.selfName,
+      persona: personaOverride || this.personaPrompt,
+      groupId,
+      records: [],
+      current: { id: 'idle', userId: '', name: '', text: '', images: [], mentions: [], atBot: false, self: false, at: this.now() },
+      mention: false,
+      followup: false,
+      allowPass: false,
+      memories: [],
+      maxReplyChars: this.maxReplyChars,
+      styleSections: sections,
+      webSearchEnabled: searchToolsEnabled,
+      agenticMemoryEnabled,
+    });
+    const idleUser = [
+      `【暖场任务】当前群号：${groupId}；现在是 ${nowText}。`,
+      '群里已经很久没人说话了。请主动抛一个轻松、具体、能接话的话题，一句话。',
       contextText ? `${contextLabel}\n${contextText}` : '',
       memories.length ? `【相关记忆】\n${memories.map((item) => `- ${item}`).join('\n')}` : '',
       searchSection,
@@ -1866,11 +2377,11 @@ export class AiEngine {
       '- 不要提与现在时间、季节不符的内容（按上面给出的日期判断，不要凭印象说夏天/冬天）；',
       '- 联网结果只在确实相关时参考，不相关就忽略，不要编造新闻；',
       '- 不要问“在吗”，不要提“很久没人说话”，不要自我介绍；',
-      ...sections,
+      '现在只输出一条主动话题正文。',
     ].filter(Boolean).join('\n');
     const result = await this.callModel({
-      system,
-      user: '现在发一条主动话题。',
+      system: idleSystem,
+      user: idleUser,
       temperature: Number(this.config.aiTemperature ?? 0.8),
       maxTokens: Math.min(300, Number(this.config.aiMaxOutputTokens ?? 400)),
     }, { kind: 'idle', groupId, trigger: 'idle' });
@@ -2061,6 +2572,43 @@ export class AiEngine {
     return /(不知道|记不清|记不准|记不牢|不敢乱说|说岔|没法上网|查不了|搜不了|没有联网|无法联网|不确定|不太清楚|分不清|瞎猜)/.test(raw);
   }
 
+  /** 渲染合并转发里的单条节点正文（支持文本/图片/表情/卡片/嵌套转发，不再一刀切替成 [图片]） */
+  private formatForwardNodeContent(node: any): string {
+    if (Array.isArray(node?.message)) {
+      const segs: string[] = [];
+      for (const seg of node.message) {
+        const type = String(seg?.type || '').toLowerCase();
+        const data = seg?.data || {};
+        if (type === 'text') segs.push(String(data.text ?? ''));
+        else if (type === 'image' || type === 'img') segs.push('[图片]');
+        else if (type === 'face' || type === 'mface') segs.push('[表情]');
+        else if (type === 'at') segs.push(`@${String(data.name || data.qq || '某人')}`);
+        else if (type === 'json' || type === 'xml' || type === 'share' || type === 'card') {
+          segs.push(parseCardPayload(String(data.data ?? data.content ?? ''), data));
+        } else if (type === 'forward' || type === 'node') {
+          segs.push('[合并转发]');
+        } else if (type === 'record' || type === 'audio') segs.push('[语音]');
+        else if (type === 'video') segs.push('[视频]');
+        else if (type === 'file') segs.push('[文件]');
+      }
+      return segs.join(' ').replace(/\s+/g, ' ').trim();
+    }
+    let raw = String(node?.content ?? node?.raw_message ?? node?.message ?? '');
+    if (!raw) return '';
+    raw = raw.replace(/\[CQ:(json|xml|share),([^\]]*)\]/gi, (chunk) => {
+      const dataMatch = /(?:^|,)data=([^,\]]+)/i.exec(chunk);
+      let payload = dataMatch ? dataMatch[1] : '';
+      try { payload = decodeURIComponent(payload); } catch { /* ignore */ }
+      return ` ${parseCardPayload(payload)} `;
+    });
+    raw = raw.replace(/\[CQ:image,[^\]]*\]/gi, ' [图片] ');
+    raw = raw.replace(/\[CQ:(?:face|mface|sticker),[^\]]*\]/gi, ' [表情] ');
+    raw = raw.replace(/\[CQ:at,[^\]]*qq=(\d+)[^\]]*\]/gi, ' @$1 ');
+    raw = raw.replace(/\[CQ:(?:forward|node),[^\]]*\]/gi, ' [合并转发] ');
+    raw = raw.replace(/\[CQ:[^\]]+\]/gi, ' ');
+    return raw.replace(/\s+/g, ' ').trim();
+  }
+
   /** 读取合并转发的子消息，压成一行行文本；读不到就返回空串。 */
   private async readForwards(session: any, forwards: any[]): Promise<string> {
     if (this.config.aiReadForwardMessage === false) return '';
@@ -2078,12 +2626,9 @@ export class AiEngine {
           : (Array.isArray(data?.message) ? data.message : (Array.isArray(data) ? data : []));
         for (const node of messages.slice(0, limit)) {
           const sender = String(node?.sender?.card || node?.sender?.nickname || node?.nickname || node?.name || '').trim();
-          const content = Array.isArray(node?.message)
-            ? node.message.filter((seg: any) => seg?.type === 'text').map((seg: any) => String(seg?.data?.text ?? '')).join('')
-            : String(node?.content ?? node?.raw_message ?? node?.message ?? '');
-          const text = content.replace(/\[CQ:[^\]]+\]/g, '[图片]').replace(/\s+/g, ' ').trim();
+          const text = this.formatForwardNodeContent(node);
           if (!text) continue;
-          blocks.push(`${sender ? `${sender}: ` : ''}${truncate(text, 160)}`);
+          blocks.push(`${sender ? `${sender}: ` : ''}${truncate(text, 220)}`);
         }
       } catch (error) {
         this.log('forward', { ok: false, error: String(error) }, session);
@@ -2139,8 +2684,8 @@ export class AiEngine {
   }
 
   /**
-   * 供外部插件（qqgm-private）复用：把一条私聊消息里的图片解析成 data URL。
-   * 不做上下文回看，只看当前消息本身。
+   * 供外部插件（qqgm-private）复用：把一条私聊消息（含引用消息）里的图片解析成 data URL。
+   * 支持当前消息图片 + session.quote 图片 + 仅带 messageId 时的 get_msg 回查。
    */
   async resolveSessionImages(session: any): Promise<string[]> {
     if (this.config.aiEnableImageRecognition === false) return [];
@@ -2152,12 +2697,65 @@ export class AiEngine {
     } catch {
       own = [];
     }
-    if (!own.length) return [];
+    let quoted: RenderedImage[] = [];
+    if (session?.quote) {
+      try {
+        quoted = this.host.extractImages(session.quote) || [];
+      } catch {
+        quoted = [];
+      }
+      const quoteId = String(session.quote?.id ?? session.quote?.messageId ?? session.quote?.message_id ?? '').trim();
+      if (!quoted.length && quoteId && typeof this.host.fetchQuotedImages === 'function') {
+        try {
+          quoted = await this.host.fetchQuotedImages(session, { id: quoteId }) || [];
+        } catch {
+          quoted = [];
+        }
+      }
+    }
+    const items = pickImages(own, quoted, maxCount);
+    if (!items.length) return [];
     return resolveImages(
-      own,
+      items,
       (ref) => this.host.resolveImage(ref, session),
       { maxCount, budgetMs: Number(this.config.aiImageBudgetMs ?? 6000) },
     );
+  }
+
+  /**
+   * 供外部插件（qqgm-private）复用：完整渲染消息正文、卡片/小程序、引用原文与合并转发内容。
+   */
+  async renderSession(session: any): Promise<{
+    text: string;
+    plain: string;
+    quoteText: string;
+    quoteWho: string;
+    quoteId: string;
+    forwardText: string;
+    hasImages: boolean;
+    hasQuote: boolean;
+    hasForwards: boolean;
+  }> {
+    const rendered = await renderMessage(
+      session,
+      async (qq) => String(qq || ''),
+      { selfId: String(session?.bot?.selfId ?? session?.selfId ?? '') },
+    );
+    const forwardText = await this.readForwards(session, rendered.forwards || []);
+    const quoteText = String(rendered.quote?.text || '').trim();
+    const quoteWho = String(rendered.quote?.name || '').trim();
+    const quoteId = String(rendered.quote?.id || '').trim();
+    return {
+      text: rendered.text,
+      plain: rendered.plain,
+      quoteText,
+      quoteWho,
+      quoteId,
+      forwardText,
+      hasImages: rendered.images.length > 0 || Boolean(rendered.quote?.images?.length),
+      hasQuote: Boolean(rendered.quote),
+      hasForwards: rendered.forwards.length > 0 || Boolean(forwardText),
+    };
   }
 
   private platformAllowed(platform: string): boolean {

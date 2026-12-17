@@ -16,6 +16,7 @@ import { ChatProvider } from './provider';
 import { RenderedImage, RenderedQuote } from '../core/text';
 import { AiHookRegistry } from './hooks';
 import { runToolLoop } from './tools/loop';
+import { GroupBudgetGuard } from './agent/budget-guard';
 export interface AiHost {
     config: any;
     logger: any;
@@ -30,6 +31,7 @@ export interface AiHost {
     resolveImage(ref: string, session: any): Promise<string>;
     sendReply(session: any, text: string, options?: {
         quoteId?: string;
+        allowAtAll?: boolean;
     }): Promise<void>;
     /** 发送系统提示（不引用、不进入 AI 上下文），用于冷却提示等 */
     sendNotice?(session: any, text: string): Promise<void>;
@@ -83,6 +85,10 @@ export declare class AiEngine {
     /** 状态持久化：退出/定时把上下文与待归纳桶写到 data/qqgm-ai-state.json */
     private persistEnabled;
     private persistTimer;
+    /** 按群日预算硬上限守护 */
+    readonly budgetGuard: GroupBudgetGuard;
+    /** 对话反思限流器（每群每小时最多 6 次） */
+    private readonly dialogueReflectionLimiter;
     constructor(host: AiHost, deps?: AiDeps);
     /** 持久化文件路径（Koishi 数据目录下） */
     private stateFilePath;
@@ -129,6 +135,8 @@ export declare class AiEngine {
     private isCommandLike;
     /** 记录一条群消息；返回落库后的记录（指令类返回 null） */
     record(session: any): Promise<ChatRecord | null>;
+    /** 非阻塞落库群历史消息与更新话题生命周期状态机，并将稳定 seq 与 topicId 回绑到 record */
+    private persistMessageAndTopic;
     /** 追加一条系统注记（复读等），不进计数、不触发 */
     note(text: string, groupKey?: string, session?: any): void;
     /** 机器人自己发出的消息：写回上下文，解决"说完就忘" */
@@ -214,6 +222,14 @@ export declare class AiEngine {
      */
     private sendCooldownNotice;
     handle(session: any): Promise<void>;
+    /** 清洗外部文本，移除控制符与换行，防止跨轮工作记忆带入提示词注入 */
+    private sanitizeThreadField;
+    /** 从外部不可信工具（web_search / read_webpage）中仅提取结构化字段（query / title / url），绝不直接截取网页正文 */
+    private extractStructuredToolSummary;
+    /** 提炼本轮工具结论/链接与未完事项写入跨轮对话线程（放 user 尾部，不破坏前缀缓存） */
+    private recordWorkingThread;
+    /** 对话纠错/误跳过追问异步反思：带限流、source=reflection 隔离与防重写护栏 */
+    private maybeTriggerDialogueReflection;
     /** 发事件到 SDK 总线；监听器异常不能影响回复。 */
     private emit;
     /**
@@ -248,15 +264,31 @@ export declare class AiEngine {
     private webSearch;
     /** 模型自己都说不知道/搜不了时，补一次搜索再重写；只在不认识的问题上多一次调用。 */
     private shouldReviseWithSearch;
+    /** 渲染合并转发里的单条节点正文（支持文本/图片/表情/卡片/嵌套转发，不再一刀切替成 [图片]） */
+    private formatForwardNodeContent;
     /** 读取合并转发的子消息，压成一行行文本；读不到就返回空串。 */
     private readForwards;
     private recentImageRecords;
     private collectImages;
     /**
-     * 供外部插件（qqgm-private）复用：把一条私聊消息里的图片解析成 data URL。
-     * 不做上下文回看，只看当前消息本身。
+     * 供外部插件（qqgm-private）复用：把一条私聊消息（含引用消息）里的图片解析成 data URL。
+     * 支持当前消息图片 + session.quote 图片 + 仅带 messageId 时的 get_msg 回查。
      */
     resolveSessionImages(session: any): Promise<string[]>;
+    /**
+     * 供外部插件（qqgm-private）复用：完整渲染消息正文、卡片/小程序、引用原文与合并转发内容。
+     */
+    renderSession(session: any): Promise<{
+        text: string;
+        plain: string;
+        quoteText: string;
+        quoteWho: string;
+        quoteId: string;
+        forwardText: string;
+        hasImages: boolean;
+        hasQuote: boolean;
+        hasForwards: boolean;
+    }>;
     private platformAllowed;
     private log;
     /** 供指令/调试使用 */
