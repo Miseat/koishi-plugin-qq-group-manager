@@ -2,6 +2,24 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 2.0.1-1（实验预发布）
+
+> 实验分支 `exp/v2.0.1` 第一次服务器验收版本（refs #15），不会自动进入主线；可按 tag `v2.0.1-1` 回滚。
+
+### 新增与改进
+- **AI 请求层网络韧性与 IPv4 兜底（`src/ai/provider.ts`、`src/ai/engine.ts`）**：
+  - `ChatProvider` 统一 `postJson` 发送路径（覆盖 OpenAI 兼容与 Gemini 原生双链路），遇到底层瞬断（`fetch failed` / `ETIMEDOUT` / `ECONNRESET` / `EPIPE` / `EAI_AGAIN` 等）或 `502` / `503` / `504` 时自动退避重试（默认 `[300, 800]` ms，最多重试 2 次）；`400`/`401`/`402`/`403`/`404`/`422`/`429`/`500` 与主动超时 `AbortError` 不重试；
+  - 在未启用环境代理（`NODE_USE_ENV_PROXY=1`）时，原生 `fetch()` 连接失败后自动切换到 `node:https` / `node:http` 显式指定 `family: 4` 强制 IPv4 兜底，解决无 IPv6 出口的 Docker 容器访问双栈域名偶发 ~300ms `ETIMEDOUT` 问题；
+  - `ChatResult` 与 `ai.request.end` 事件埋点准确统计网络 `retries` 次数。
+- **记忆归纳与整理支持独立接口与 API Key（`src/index.ts`、`src/ai/engine.ts`）**：
+  - 「记忆库」配置组新增 `memoryLearnProvider`、`memoryLearnBaseUrl`、`memoryLearnApiKey`（默认全留空，沿用主配置）；
+  - 任一非空时，`AiEngine` 为 `kind='memory'`（自动归纳、`[memory] summarize` / `[memory] organize` 及 `summarize_memory` / `organize_memory` 工具）启用独立 `ChatProvider`；并补全 `consolidate` 监控埋点的 `groupId`。
+- **补全 2.0+ `README.md` 文档**：
+  - 完整同步 2.0.0 与 2.0.1 核心能力、完整方括号指令清单、现行配置分组与 SDK v1 说明，移除已废弃配置说明。
+
+### 兼容性
+- 所有新增配置项默认留空，不配置时与 `2.0.0` 行为完全一致，无需迁移。
+
 ## 2.0.0
 
 正式版：Agent 内核成为默认链路（收口 2.0.0-1 ~ 2.0.0-11 全部实验迭代，详见下方各预发布条目）。

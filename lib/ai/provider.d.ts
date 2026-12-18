@@ -4,6 +4,7 @@
  * 与旧实现的区别：
  * - 统一一次请求接口，支持 system/user 分开；
  * - 带图片时如果服务端返回 4xx（多数是模型不支持图片），自动降级为纯文本重试一次；
+ * - 网络瞬断 / 双栈 IPv6 超时自动退避重试并兜底强制 IPv4；
  * - 输出统一清洗（去代码块 / 去前后空白），不在这里做长度截断。
  */
 export interface ToolSchema {
@@ -67,6 +68,20 @@ export interface ChatResult {
     usage?: any;
     /** 停止原因：length 表示被 max_tokens / 上下文上限截断；tool_calls 表示调用工具 */
     finishReason?: string;
+    /** 本次调用发生的网络重试次数（不含工具/图片降级） */
+    retries?: number;
+}
+export interface JsonRequestResponse {
+    ok: boolean;
+    status: number;
+    statusText: string;
+    payload: any;
+}
+export interface ChatProviderOptions {
+    /** 可重试图态下的退避毫秒列表，默认 [300, 800] */
+    retryDelaysMs?: number[];
+    /** 可选自定义 IPv4 POST 请求器（测试注入或替换默认 node:https IPv4 请求） */
+    ipv4Request?: (url: string, headers: Record<string, string>, body: string, timeoutMs: number) => Promise<JsonRequestResponse>;
 }
 export interface ProviderConfig {
     aiProvider?: string;
@@ -80,6 +95,7 @@ export interface ProviderConfig {
 export declare class ChatProvider {
     private config;
     private logger?;
+    private options;
     /** 一旦确认当前模型不支持图片，后续直接跳过图片，避免每次都白跑一次 400 */
     private visionUnsupported;
     /** 一旦确认当前模型不支持 tools/function calling，后续自动降级普通对话 */
@@ -88,7 +104,8 @@ export declare class ChatProvider {
     private minMaxTokens;
     /** 不接受 `thinking: { type: 'disabled' }` 参数的 `base|model` 集合，探测一次后自动省略 */
     private thinkingUnsupportedModels;
-    constructor(config: ProviderConfig, logger?: any);
+    constructor(config: ProviderConfig, logger?: any, options?: ChatProviderOptions);
+    private postJson;
     private get apiKey();
     private get model();
     private get timeoutMs();

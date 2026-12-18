@@ -4,8 +4,12 @@
  * 与旧实现的区别：
  * - 统一一次请求接口，支持 system/user 分开；
  * - 带图片时如果服务端返回 4xx（多数是模型不支持图片），自动降级为纯文本重试一次；
+ * - 网络瞬断 / 双栈 IPv6 超时自动退避重试并兜底强制 IPv4；
  * - 输出统一清洗（去代码块 / 去前后空白），不在这里做长度截断。
  */
+
+import http from 'node:http';
+import https from 'node:https';
 
 export interface ToolSchema {
   type: 'function';
@@ -69,6 +73,27 @@ export interface ChatResult {
   usage?: any;
   /** 停止原因：length 表示被 max_tokens / 上下文上限截断；tool_calls 表示调用工具 */
   finishReason?: string;
+  /** 本次调用发生的网络重试次数（不含工具/图片降级） */
+  retries?: number;
+}
+
+export interface JsonRequestResponse {
+  ok: boolean;
+  status: number;
+  statusText: string;
+  payload: any;
+}
+
+export interface ChatProviderOptions {
+  /** 可重试图态下的退避毫秒列表，默认 [300, 800] */
+  retryDelaysMs?: number[];
+  /** 可选自定义 IPv4 POST 请求器（测试注入或替换默认 node:https IPv4 请求） */
+  ipv4Request?: (
+    url: string,
+    headers: Record<string, string>,
+    body: string,
+    timeoutMs: number,
+  ) => Promise<JsonRequestResponse>;
 }
 
 export interface ProviderConfig {
@@ -79,6 +104,142 @@ export interface ProviderConfig {
   aiTemperature?: number;
   aiMaxOutputTokens?: number;
   aiRequestTimeoutSeconds?: number;
+}
+
+const RETRYABLE_HTTP_STATUS = new Set([502, 503, 504]);
+const RETRYABLE_NETWORK_CODES = new Set([
+  'ETIMEDOUT',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'EPIPE',
+  'EAI_AGAIN',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_SOCKET',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+]);
+
+function extractNetworkErrorCodes(err: any): string[] {
+  const codes: string[] = [];
+  const seen = new Set<any>();
+  const walk = (node: any) => {
+    if (!node || typeof node !== 'object' || seen.has(node)) return;
+    seen.add(node);
+    if (typeof node.code === 'string' && node.code) codes.push(node.code);
+    if (Array.isArray(node.errors)) {
+      for (const item of node.errors) walk(item);
+    }
+    if (node.cause) walk(node.cause);
+  };
+  walk(err);
+  return Array.from(new Set(codes));
+}
+
+function isRetryableNetworkError(err: any): boolean {
+  if (!err || err?.name === 'AbortError') return false;
+  const codes = extractNetworkErrorCodes(err);
+  if (codes.some((code) => RETRYABLE_NETWORK_CODES.has(code))) return true;
+  if (err?.name === 'TypeError' && /fetch failed/i.test(String(err?.message || ''))) return true;
+  return false;
+}
+
+function hasEnvProxy(): boolean {
+  if (process.env.NODE_USE_ENV_PROXY !== '1') return false;
+  return Boolean(
+    String(process.env.HTTPS_PROXY || '').trim()
+    || String(process.env.HTTP_PROXY || '').trim()
+    || String(process.env.https_proxy || '').trim()
+    || String(process.env.http_proxy || '').trim(),
+  );
+}
+
+function isNativeFetch(): boolean {
+  if (typeof globalThis.fetch !== 'function') return false;
+  try {
+    return Function.prototype.toString.call(globalThis.fetch).includes('[native code]');
+  } catch {
+    return false;
+  }
+}
+
+function requestJsonViaIpv4(
+  url: string,
+  headers: Record<string, string>,
+  body: string,
+  timeoutMs: number,
+): Promise<JsonRequestResponse> {
+  return new Promise((resolve, reject) => {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    const transport = parsed.protocol === 'http:' ? http : https;
+    let settled = false;
+    let hardTimer: NodeJS.Timeout | null = null;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      if (hardTimer) clearTimeout(hardTimer);
+      fn();
+    };
+    const req = transport.request(
+      parsed,
+      {
+        method: 'POST',
+        family: 4,
+        headers: {
+          ...headers,
+          'Content-Length': String(Buffer.byteLength(body, 'utf8')),
+        },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let payload: any = {};
+          try {
+            payload = text ? JSON.parse(text) : {};
+          } catch {
+            payload = {};
+          }
+          const status = Number(res.statusCode || 0);
+          finish(() => resolve({
+            ok: status >= 200 && status < 300,
+            status,
+            statusText: String(res.statusMessage || ''),
+            payload,
+          }));
+        });
+        res.on('error', (err) => finish(() => reject(err)));
+      },
+    );
+    hardTimer = setTimeout(() => {
+      const err: any = new Error('IPv4 request timeout');
+      err.name = 'AbortError';
+      err.code = 'ETIMEDOUT';
+      req.destroy(err);
+    }, Math.max(200, timeoutMs));
+    req.on('timeout', () => {
+      const err: any = new Error('IPv4 socket timeout');
+      err.code = 'ETIMEDOUT';
+      req.destroy(err);
+    });
+    req.on('error', (err) => finish(() => reject(err)));
+    req.write(body);
+    req.end();
+  });
+}
+
+function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function stripFence(text: string): string {
@@ -98,7 +259,106 @@ export class ChatProvider {
   /** 不接受 `thinking: { type: 'disabled' }` 参数的 `base|model` 集合，探测一次后自动省略 */
   private thinkingUnsupportedModels = new Set<string>();
 
-  constructor(private config: ProviderConfig, private logger?: any) {}
+  constructor(
+    private config: ProviderConfig,
+    private logger?: any,
+    private options: ChatProviderOptions = {},
+  ) {}
+
+  private async postJson(
+    url: string,
+    headers: Record<string, string>,
+    body: any,
+    timeoutMs: number,
+  ): Promise<{
+    transportOk: boolean;
+    httpOk?: boolean;
+    status?: number;
+    statusText?: string;
+    payload?: any;
+    error?: string;
+    retries: number;
+  }> {
+    const delays = Array.isArray(this.options.retryDelaysMs) ? this.options.retryDelaysMs : [300, 800];
+    const maxRetries = delays.length;
+    const deadline = Date.now() + Math.max(500, timeoutMs);
+    const bodyText = JSON.stringify(body);
+    const canFallbackIpv4 = !hasEnvProxy() && (Boolean(this.options.ipv4Request) || isNativeFetch());
+    const ipv4Fn = this.options.ipv4Request ?? requestJsonViaIpv4;
+    let retries = 0;
+    let useIpv4 = false;
+
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      const remaining = deadline - Date.now();
+      if (attempt > 0 && remaining <= 1000) {
+        return { transportOk: false, error: '请求超时', retries };
+      }
+
+      const controller = new AbortController();
+      const attemptTimeout = Math.max(200, remaining);
+      const timer = setTimeout(() => controller.abort(), attemptTimeout);
+      try {
+        let res: JsonRequestResponse;
+        if (useIpv4) {
+          res = await ipv4Fn(url, headers, bodyText, attemptTimeout);
+        } else {
+          const response = await fetch(url, {
+            method: 'POST',
+            headers,
+            body: bodyText,
+            signal: controller.signal,
+          });
+          const payload: any = await response.json().catch(() => ({}));
+          res = {
+            ok: response.ok,
+            status: response.status,
+            statusText: response.statusText,
+            payload,
+          };
+        }
+
+        if (RETRYABLE_HTTP_STATUS.has(res.status) && attempt < maxRetries && (deadline - Date.now()) > 1000) {
+          retries = attempt + 1;
+          const wait = Math.min(delays[attempt] ?? 300, Math.max(0, deadline - Date.now() - 500));
+          await sleep(wait);
+          continue;
+        }
+
+        if (retries > 0 && res.ok) {
+          this.logger?.info?.(`[ai] 请求经第 ${retries} 次重试恢复${useIpv4 ? '（IPv4 兜底）' : ''}`);
+        }
+        return {
+          transportOk: true,
+          httpOk: res.ok,
+          status: res.status,
+          statusText: res.statusText,
+          payload: res.payload,
+          retries,
+        };
+      } catch (error: any) {
+        if (error?.name === 'AbortError') {
+          return { transportOk: false, error: '请求超时', retries };
+        }
+        const codes = extractNetworkErrorCodes(error);
+        const detail = codes.length
+          ? `${String(error?.message || error)} (${codes.join(',')})`
+          : String(error?.message || error);
+
+        if (isRetryableNetworkError(error) && attempt < maxRetries && (deadline - Date.now()) > 1000) {
+          retries = attempt + 1;
+          if (canFallbackIpv4) useIpv4 = true;
+          const wait = Math.min(delays[attempt] ?? 300, Math.max(0, deadline - Date.now() - 500));
+          await sleep(wait);
+          continue;
+        }
+        return { transportOk: false, error: `请求失败: ${detail}`, retries };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    return { transportOk: false, error: '请求失败: 重试耗尽', retries };
+  }
 
   private get apiKey(): string {
     return String(this.config.aiApiKey ?? '').trim();
@@ -275,104 +535,103 @@ export class ChatProvider {
       if (request.toolChoice) body.tool_choice = request.toolChoice;
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), request.timeoutMs ?? this.timeoutMs);
-    try {
-      const response = await fetch(`${base}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${this.apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      });
+    const res = await this.postJson(
+      `${base}/chat/completions`,
+      {
+        Authorization: `Bearer ${this.apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body,
+      request.timeoutMs ?? this.timeoutMs,
+    );
+    if (!res.transportOk) {
+      return { ok: false, error: res.error, retries: res.retries };
+    }
 
-      const payload: any = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        const errMsg = payload?.error?.message || response.statusText || `HTTP ${response.status}`;
-        if (
-          sentThinking
-          && (response.status === 400 || response.status === 422)
-          && /thinking|reasoning|unknown|unrecognized|invalid|unsupported|extra/i.test(String(errMsg))
-        ) {
-          this.thinkingUnsupportedModels.add(modelKey);
-          this.logger?.info?.(`[ai] 模型 ${model} 不支持 thinking 开关(${response.status})，后续自动省略`);
-          return this.callOpenAi(request, images, { ...options, withoutThinkingControl: true });
-        }
-        return {
-          ok: false,
-          status: response.status,
-          error: errMsg,
-        };
+    const { payload, status, statusText, httpOk, retries } = res;
+    if (!httpOk) {
+      const errMsg = payload?.error?.message || statusText || `HTTP ${status}`;
+      if (
+        sentThinking
+        && (status === 400 || status === 422)
+        && /thinking|reasoning|unknown|unrecognized|invalid|unsupported|extra/i.test(String(errMsg))
+      ) {
+        this.thinkingUnsupportedModels.add(modelKey);
+        this.logger?.info?.(`[ai] 模型 ${model} 不支持 thinking 开关(${status})，后续自动省略`);
+        const inner = await this.callOpenAi(request, images, { ...options, withoutThinkingControl: true });
+        return { ...inner, retries: retries + (inner.retries ?? 0) };
       }
-      const message = payload?.choices?.[0]?.message || {};
-      const rawCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
-      const toolCalls: ToolCall[] = rawCalls
-        .map((item: any, idx: number) => ({
-          id: String(item?.id || `call_${idx + 1}`),
-          name: String(item?.function?.name || ''),
-          arguments: typeof item?.function?.arguments === 'string'
-            ? item.function.arguments
-            : JSON.stringify(item?.function?.arguments ?? {}),
-        }))
-        .filter((item: ToolCall) => Boolean(item.name));
+      return {
+        ok: false,
+        status,
+        error: errMsg,
+        retries,
+      };
+    }
+    const message = payload?.choices?.[0]?.message || {};
+    const rawCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+    const toolCalls: ToolCall[] = rawCalls
+      .map((item: any, idx: number) => ({
+        id: String(item?.id || `call_${idx + 1}`),
+        name: String(item?.function?.name || ''),
+        arguments: typeof item?.function?.arguments === 'string'
+          ? item.function.arguments
+          : JSON.stringify(item?.function?.arguments ?? {}),
+      }))
+      .filter((item: ToolCall) => Boolean(item.name));
 
-      const raw = message.content;
-      let text = '';
-      if (typeof raw === 'string') {
-        text = raw;
-      } else if (Array.isArray(raw)) {
-        text = raw.map((item: any) => item?.text || '').join('');
-      }
+    const raw = message.content;
+    let text = '';
+    if (typeof raw === 'string') {
+      text = raw;
+    } else if (Array.isArray(raw)) {
+      text = raw.map((item: any) => item?.text || '').join('');
+    }
 
-      if (toolCalls.length) {
-        return {
-          ok: true,
-          text,
-          toolCalls,
-          status: response.status,
-          usage: payload?.usage,
-          finishReason: payload?.choices?.[0]?.finish_reason || 'tool_calls',
-        };
-      }
-
-      if (!text.trim()) {
-        const finish = payload?.choices?.[0]?.finish_reason;
-        // 推理模型会把 token 先花在 reasoning 上：预算太小会正文为空、finish=length。
-        // 这里自动放大预算重试一次，避免"该回的不回"。
-        if (finish === 'length' && !options.retried) {
-          const bigger = Math.max(1600, maxTokens * 3);
-          this.logger?.warn?.(`[ai] 输出被截断(finish=length, max_tokens=${maxTokens})，用 ${bigger} 重试一次`);
-          const retried = await this.callOpenAi(request, images, { maxTokens: bigger, retried: true });
-          if (retried.ok) this.minMaxTokens = Math.max(this.minMaxTokens, bigger);
-          return retried;
-        }
-        // 兼容：把 reasoning_content 里的 JSON 捞出来（主要给 two-stage 判定用）
-        const reasoning = String(message.reasoning_content || '');
-        const jsonLike = reasoning.match(/\{[\s\S]*\}/);
-        if (jsonLike) text = jsonLike[0];
-      }
-      if (!text.trim()) {
-        return {
-          ok: false,
-          status: response.status,
-          error: `模型返回空内容(finish=${payload?.choices?.[0]?.finish_reason || 'unknown'})`,
-        };
-      }
+    if (toolCalls.length) {
       return {
         ok: true,
         text,
-        status: response.status,
+        toolCalls,
+        status,
         usage: payload?.usage,
-        finishReason: payload?.choices?.[0]?.finish_reason,
+        finishReason: payload?.choices?.[0]?.finish_reason || 'tool_calls',
+        retries,
       };
-    } catch (error: any) {
-      const aborted = error?.name === 'AbortError';
-      return { ok: false, error: aborted ? '请求超时' : `请求失败: ${String(error?.message || error)}` };
-    } finally {
-      clearTimeout(timer);
     }
+
+    if (!text.trim()) {
+      const finish = payload?.choices?.[0]?.finish_reason;
+      // 推理模型会把 token 先花在 reasoning 上：预算太小会正文为空、finish=length。
+      // 这里自动放大预算重试一次，避免"该回的不回"。
+      if (finish === 'length' && !options.retried) {
+        const bigger = Math.max(1600, maxTokens * 3);
+        this.logger?.warn?.(`[ai] 输出被截断(finish=length, max_tokens=${maxTokens})，用 ${bigger} 重试一次`);
+        const retried = await this.callOpenAi(request, images, { maxTokens: bigger, retried: true });
+        if (retried.ok) this.minMaxTokens = Math.max(this.minMaxTokens, bigger);
+        return { ...retried, retries: retries + (retried.retries ?? 0) };
+      }
+      // 兼容：把 reasoning_content 里的 JSON 捞出来（主要给 two-stage 判定用）
+      const reasoning = String(message.reasoning_content || '');
+      const jsonLike = reasoning.match(/\{[\s\S]*\}/);
+      if (jsonLike) text = jsonLike[0];
+    }
+    if (!text.trim()) {
+      return {
+        ok: false,
+        status,
+        error: `模型返回空内容(finish=${payload?.choices?.[0]?.finish_reason || 'unknown'})`,
+        retries,
+      };
+    }
+    return {
+      ok: true,
+      text,
+      status,
+      usage: payload?.usage,
+      finishReason: payload?.choices?.[0]?.finish_reason,
+      retries,
+    };
   }
 
   private buildGeminiContents(request: ChatRequest, images: string[]): any[] {
@@ -456,59 +715,56 @@ export class ChatProvider {
       }];
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), request.timeoutMs ?? this.timeoutMs);
-    try {
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      });
-      const payload: any = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        return {
-          ok: false,
-          status: response.status,
-          error: payload?.error?.message || response.statusText || `HTTP ${response.status}`,
-        };
+    const res = await this.postJson(
+      endpoint,
+      { 'Content-Type': 'application/json' },
+      body,
+      request.timeoutMs ?? this.timeoutMs,
+    );
+    if (!res.transportOk) {
+      return { ok: false, error: res.error, retries: res.retries };
+    }
+    const { payload, status, statusText, httpOk, retries } = res;
+    if (!httpOk) {
+      return {
+        ok: false,
+        status,
+        error: payload?.error?.message || statusText || `HTTP ${status}`,
+        retries,
+      };
+    }
+    const parts: any[] = payload?.candidates?.[0]?.content?.parts ?? [];
+    const toolCalls: ToolCall[] = [];
+    let text = '';
+    parts.forEach((item: any, idx: number) => {
+      if (item?.text) text += item.text;
+      if (item?.functionCall?.name) {
+        toolCalls.push({
+          id: `gemini_call_${idx + 1}`,
+          name: String(item.functionCall.name),
+          arguments: JSON.stringify(item.functionCall.args ?? {}),
+        });
       }
-      const parts: any[] = payload?.candidates?.[0]?.content?.parts ?? [];
-      const toolCalls: ToolCall[] = [];
-      let text = '';
-      parts.forEach((item: any, idx: number) => {
-        if (item?.text) text += item.text;
-        if (item?.functionCall?.name) {
-          toolCalls.push({
-            id: `gemini_call_${idx + 1}`,
-            name: String(item.functionCall.name),
-            arguments: JSON.stringify(item.functionCall.args ?? {}),
-          });
-        }
-      });
-      if (toolCalls.length) {
-        return {
-          ok: true,
-          text: text.trim(),
-          toolCalls,
-          status: response.status,
-          usage: payload?.usageMetadata,
-          finishReason: payload?.candidates?.[0]?.finishReason || 'tool_calls',
-        };
-      }
-      if (!text.trim()) return { ok: false, status: response.status, error: 'Gemini 返回空内容' };
+    });
+    if (toolCalls.length) {
       return {
         ok: true,
         text: text.trim(),
-        status: response.status,
+        toolCalls,
+        status,
         usage: payload?.usageMetadata,
-        finishReason: payload?.candidates?.[0]?.finishReason,
+        finishReason: payload?.candidates?.[0]?.finishReason || 'tool_calls',
+        retries,
       };
-    } catch (error: any) {
-      const aborted = error?.name === 'AbortError';
-      return { ok: false, error: aborted ? '请求超时' : `请求失败: ${String(error?.message || error)}` };
-    } finally {
-      clearTimeout(timer);
     }
+    if (!text.trim()) return { ok: false, status, error: 'Gemini 返回空内容', retries };
+    return {
+      ok: true,
+      text: text.trim(),
+      status,
+      usage: payload?.usageMetadata,
+      finishReason: payload?.candidates?.[0]?.finishReason,
+      retries,
+    };
   }
 }
