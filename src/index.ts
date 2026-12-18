@@ -103,10 +103,10 @@ export const Config = Schema.intersect([
         memoryLearnConsolidateMaxChars: Schema.natural().min(40).max(300).default(90).description('压缩后单条记忆的字数上限。'),
         memoryLearnModel: Schema.string().default('').description('自动归纳/整理记忆使用的模型（留空沿用 aiModel）。可搭配下方独立接口配置更便宜的模型。'),
         memoryLearnProvider: Schema.union([
-            Schema.const('').description('沿用主配置 aiProvider（默认）'),
+            Schema.const('inherit').description('沿用主配置 aiProvider（默认）'),
             Schema.const('openai-compatible').description('OpenAI 兼容接口'),
             Schema.const('gemini').description('Gemini 原生接口'),
-        ]).default('').description('自动归纳/整理记忆的接口类型（留空沿用 aiProvider）。'),
+        ]).role('radio').default('inherit').description('自动归纳/整理记忆的接口类型（inherit 表示沿用 aiProvider）。'),
         memoryLearnBaseUrl: Schema.string().default('').description('自动归纳/整理记忆专用接口地址（留空沿用 aiBaseUrl）。'),
         memoryLearnApiKey: Schema.string().role('secret').default('').description('自动归纳/整理记忆专用 API Key（留空沿用 aiApiKey）。'),
     }).description('记忆库'),

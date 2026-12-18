@@ -2210,7 +2210,8 @@ export class AiEngine {
   private getMemoryProvider(): ChatProvider {
     if (this.memoryProvider) return this.memoryProvider;
     const cfg: any = this.config || {};
-    const memProvider = String(cfg.memoryLearnProvider ?? '').trim();
+    const rawMemProvider = String(cfg.memoryLearnProvider ?? '').trim();
+    const memProvider = rawMemProvider && rawMemProvider !== 'inherit' ? rawMemProvider : '';
     const memBaseUrl = String(cfg.memoryLearnBaseUrl ?? '').trim();
     const memApiKey = String(cfg.memoryLearnApiKey ?? '').trim();
     if (!memProvider && !memBaseUrl && !memApiKey) {

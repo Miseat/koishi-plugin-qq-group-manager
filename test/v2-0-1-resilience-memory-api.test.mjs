@@ -270,56 +270,58 @@ test('记忆归纳与整理支持独立接口/API Key 混用（主 OpenAI + 记�
   }
 });
 
-test('记忆独立配置全部留空时沿用主 provider', async () => {
-  const mainCalls = [];
-  const mainProvider = {
-    chat: async (req) => {
-      mainCalls.push(req);
-      return { ok: true, text: '[{"category":"其他","text":"沿用主配置记忆"}]' };
-    },
-  };
-  const host = {
-    config: {
-      aiProvider: 'openai-compatible',
-      aiBaseUrl: 'https://main.example.com/v1',
-      aiApiKey: 'sk-main',
-      aiModel: 'main-model',
-      memoryLearnModel: 'cheap-mem-model',
-      memoryLearnProvider: '',
-      memoryLearnBaseUrl: '',
-      memoryLearnApiKey: '',
-      enableMemory: true,
-      memoryLearnDailyLimit: 30,
-    },
-    logger: { info() {}, warn() {}, debug() {} },
-    readMemoryFile: async () => '',
-    commitAutoMemory: async () => {},
-    saveMemoryToFile: async () => {},
-    sendReply: async () => {},
-    getOneBotApi: () => null,
-    toGroupId: () => 123,
-    extractImages: () => [],
-    resolveImage: async () => '',
-  };
-  const engine = new AiEngine(host, { provider: mainProvider });
-  try {
-    const session = { guildId: '123', userId: '456', isDirect: false, platform: 'onebot' };
-    engine.state.get('onebot:123').push({
-      id: 'm2',
-      userId: '456',
-      name: 'u',
-      text: '测试消息',
-      images: [],
-      mentions: [],
-      atBot: false,
-      self: false,
-      at: Date.now(),
-    }, 20);
-    const res = await engine.learnNow(session);
-    assert.equal(res.ok, true);
-    assert.equal(mainCalls.length, 1);
-    assert.equal(mainCalls[0].model, 'cheap-mem-model');
-  } finally {
-    engine.dispose();
+test('记忆独立配置为 inherit 或留空时均沿用主 provider', async () => {
+  for (const mode of ['inherit', '']) {
+    const mainCalls = [];
+    const mainProvider = {
+      chat: async (req) => {
+        mainCalls.push(req);
+        return { ok: true, text: '[{"category":"其他","text":"沿用主配置记忆"}]' };
+      },
+    };
+    const host = {
+      config: {
+        aiProvider: 'openai-compatible',
+        aiBaseUrl: 'https://main.example.com/v1',
+        aiApiKey: 'sk-main',
+        aiModel: 'main-model',
+        memoryLearnModel: 'cheap-mem-model',
+        memoryLearnProvider: mode,
+        memoryLearnBaseUrl: '',
+        memoryLearnApiKey: '',
+        enableMemory: true,
+        memoryLearnDailyLimit: 30,
+      },
+      logger: { info() {}, warn() {}, debug() {} },
+      readMemoryFile: async () => '',
+      commitAutoMemory: async () => {},
+      saveMemoryToFile: async () => {},
+      sendReply: async () => {},
+      getOneBotApi: () => null,
+      toGroupId: () => 123,
+      extractImages: () => [],
+      resolveImage: async () => '',
+    };
+    const engine = new AiEngine(host, { provider: mainProvider });
+    try {
+      const session = { guildId: '123', userId: '456', isDirect: false, platform: 'onebot' };
+      engine.state.get('onebot:123').push({
+        id: `m-${mode || 'empty'}`,
+        userId: '456',
+        name: 'u',
+        text: '测试消息',
+        images: [],
+        mentions: [],
+        atBot: false,
+        self: false,
+        at: Date.now(),
+      }, 20);
+      const res = await engine.learnNow(session);
+      assert.equal(res.ok, true);
+      assert.equal(mainCalls.length, 1);
+      assert.equal(mainCalls[0].model, 'cheap-mem-model');
+    } finally {
+      engine.dispose();
+    }
   }
 });

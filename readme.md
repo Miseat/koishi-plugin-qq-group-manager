@@ -147,7 +147,7 @@ npm i @nestim/koishi-plugin-qq-group-manager
 | `databaseBackend` | `builtin` | `builtin` 内置存储 / `qqgm-sqlite` 统一库 |
 | `memoryAutoLearn` | `false` | 自动归纳被挤出上下文的聊天内容 |
 | `memoryLearnModel` | `""` | 自动归纳/整理专用模型（留空沿用 `aiModel`） |
-| `memoryLearnProvider` | `""` | 自动归纳/整理接口类型（留空沿用 `aiProvider`，可选 `openai-compatible` / `gemini`） |
+| `memoryLearnProvider` | `inherit` | 自动归纳/整理接口类型（`inherit` 沿用 `aiProvider`，可选 `openai-compatible` / `gemini`） |
 | `memoryLearnBaseUrl` | `""` | 自动归纳/整理专用接口地址（留空沿用 `aiBaseUrl`） |
 | `memoryLearnApiKey` | `""` | 自动归纳/整理专用 API Key（留空沿用 `aiApiKey`） |
 | `enableFunInteractionTools` | `true` | 启用贴表情/戳一戳/点赞（AI 与指令双入口） |

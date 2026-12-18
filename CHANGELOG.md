@@ -2,6 +2,13 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 2.0.1-2（实验预发布）
+
+> 实验分支 `exp/v2.0.1` 第二次服务器验收版本（refs #15），不会自动进入主线；可按 tag `v2.0.1-2` 回滚。
+
+### 修复
+- 将 `memoryLearnProvider` 默认常量从空串改为 `inherit`（兼容 `qqgm-webui` 对 `Schema.union` 选项的正则解析，正常渲染为 `inherit` / `openai-compatible` / `gemini`），`AiEngine` 同时兼容 `'inherit'` 与 `''` 均沿用主 `aiProvider`。
+
 ## 2.0.1-1（实验预发布）
 
 > 实验分支 `exp/v2.0.1` 第一次服务器验收版本（refs #15），不会自动进入主线；可按 tag `v2.0.1-1` 回滚。

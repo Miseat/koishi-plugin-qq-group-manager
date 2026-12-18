@@ -119,7 +119,7 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     memoryLearnMaxEntries: Schema<number, number>;
     memoryLearnConsolidateMaxChars: Schema<number, number>;
     memoryLearnModel: Schema<string, string>;
-    memoryLearnProvider: Schema<"" | "openai-compatible" | "gemini", "" | "openai-compatible" | "gemini">;
+    memoryLearnProvider: Schema<"openai-compatible" | "gemini" | "inherit", "openai-compatible" | "gemini" | "inherit">;
     memoryLearnBaseUrl: Schema<string, string>;
     memoryLearnApiKey: Schema<string, string>;
 }> | Schemastery.ObjectS<{
@@ -330,7 +330,7 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     memoryLearnMaxEntries: number;
     memoryLearnConsolidateMaxChars: number;
     memoryLearnModel: string;
-    memoryLearnProvider: "" | "openai-compatible" | "gemini";
+    memoryLearnProvider: "openai-compatible" | "gemini" | "inherit";
     memoryLearnBaseUrl: string;
     memoryLearnApiKey: string;
 } & {
