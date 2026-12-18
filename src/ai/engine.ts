@@ -96,6 +96,7 @@ export interface AiHost {
 
 export interface AiDeps {
   provider?: ChatProvider;
+  memoryProvider?: ChatProvider;
   state?: AiState;
   rng?: () => number;
   now?: () => number;
@@ -208,6 +209,7 @@ export class AiEngine {
   /** 外部插件扩展点：提示词风格段 + 输出过滤 */
   readonly hooks: AiHookRegistry;
   private provider: ChatProvider;
+  private memoryProvider: ChatProvider | null = null;
   private names: NameResolver;
   private rng: () => number;
   private now: () => number;
@@ -239,6 +241,7 @@ export class AiEngine {
     // 这样主插件重载后外部插件注册的钩子不会丢。
     this.hooks = deps.hooks ?? new AiHookRegistry(host.logger);
     this.provider = deps.provider ?? new ChatProvider(host.config, host.logger);
+    this.memoryProvider = deps.memoryProvider ?? null;
     this.names = new NameResolver({
       getOneBotApi: (session) => host.getOneBotApi(session),
       toGroupId: (session) => host.toGroupId(session),
@@ -974,7 +977,7 @@ export class AiEngine {
     for (const [category, list] of byCategory) {
       if (list.length < 2) continue;
       try {
-        const merged = await this.consolidateMemories(ctx.kind, list, "", maxChars, category);
+        const merged = await this.consolidateMemories(ctx.kind, list, "", maxChars, category, String(ctx.scope.id || ""));
         if (!merged) continue;
         await (this.host as any).commitAutoMemory(ctx.scope, {
           add: merged,
@@ -1148,7 +1151,7 @@ export class AiEngine {
       let stored = text;
       let consolidated = false;
       try {
-        const merged = await this.consolidateMemories(kind, remove, text, maxChars, cat);
+        const merged = await this.consolidateMemories(kind, remove, text, maxChars, cat, String(scope?.id || ""));
         if (merged) {
           stored = merged;
           consolidated = true;
@@ -1189,7 +1192,7 @@ export class AiEngine {
           // 同一分类：把本次新记忆一起并进去
           let merged = "";
           try {
-            merged = await this.consolidateMemories(kind, remove, text, maxChars, cat);
+            merged = await this.consolidateMemories(kind, remove, text, maxChars, cat, String(scope?.id || ""));
           } catch (error: any) {
             this.host.logger?.warn?.(`[memory-learn] 上限压缩异常: ${String(error)}`);
           }
@@ -1205,7 +1208,7 @@ export class AiEngine {
         } else {
           // 不同分类：只压缩旧的一组，本次仍然单独追加
           try {
-            const merged = await this.consolidateMemories(kind, remove, "", maxChars, targetCategory);
+            const merged = await this.consolidateMemories(kind, remove, "", maxChars, targetCategory, String(scope?.id || ""));
             if (merged) {
               await host.commitAutoMemory(scope, {
                 add: merged,
@@ -1232,6 +1235,7 @@ export class AiEngine {
     fresh: string,
     maxChars: number,
     category = "其他",
+    scopeId = "",
   ): Promise<string> {
     const cfg: any = this.config || {};
     const marker = `## · ${AUTO_MEMORY_LABEL}`;
@@ -1244,7 +1248,7 @@ export class AiEngine {
       maxTokens: Math.max(200, Math.min(500, maxChars * 5)),
       model: String(cfg.memoryLearnModel || "").trim() || undefined,
       disableThinking: cfg.aiBackgroundDisableThinking !== false,
-    }, { kind: 'memory', groupId: '', trigger: 'consolidate' });
+    }, { kind: 'memory', groupId: scopeId, trigger: 'consolidate' });
     if (!result || !result.ok) {
       this.host.logger?.warn?.(`[memory-learn] 压缩调用失败: ${result?.error || "unknown"}`);
       return "";
@@ -2203,6 +2207,30 @@ export class AiEngine {
     } catch { /* ignore */ }
   }
 
+  private getMemoryProvider(): ChatProvider {
+    if (this.memoryProvider) return this.memoryProvider;
+    const cfg: any = this.config || {};
+    const rawMemProvider = String(cfg.memoryLearnProvider ?? '').trim();
+    const memProvider = rawMemProvider && rawMemProvider !== 'inherit' ? rawMemProvider : '';
+    const memBaseUrl = String(cfg.memoryLearnBaseUrl ?? '').trim();
+    const memApiKey = String(cfg.memoryLearnApiKey ?? '').trim();
+    if (!memProvider && !memBaseUrl && !memApiKey) {
+      return this.provider;
+    }
+    const memModel = String(cfg.memoryLearnModel ?? '').trim();
+    this.memoryProvider = new ChatProvider(
+      {
+        ...cfg,
+        aiProvider: memProvider || cfg.aiProvider,
+        aiBaseUrl: memBaseUrl || cfg.aiBaseUrl,
+        aiApiKey: memApiKey || cfg.aiApiKey,
+        aiModel: memModel || cfg.aiModel,
+      },
+      this.host.logger,
+    );
+    return this.memoryProvider;
+  }
+
   /**
    * 统一模型调用入口：测量 model_ms、归一化 usage/失败原因，并发 ai.request.start/end。
    * 所有 provider.chat 调用都应走这里，监控插件才能覆盖成功/失败/重试。
@@ -2224,9 +2252,10 @@ export class AiEngine {
       at: startedAt,
     });
 
+    const activeProvider = kind === 'memory' ? this.getMemoryProvider() : this.provider;
     let result: any;
     try {
-      result = await this.provider.chat(request);
+      result = await activeProvider.chat(request);
     } catch (error: any) {
       const endedAt = this.now();
       this.emit('ai.request.end', {
@@ -2266,7 +2295,7 @@ export class AiEngine {
       status: result?.ok ? 'ok' : 'error',
       errorKind: result?.ok ? undefined : classifyModelFailure(result),
       error: result?.ok ? undefined : result?.error,
-      retries: result?.degradedToText ? 1 : 0,
+      retries: Number(result?.retries || 0) + (result?.degradedToText ? 1 : 0),
       degradedToText: !!result?.degradedToText,
     });
     return result;

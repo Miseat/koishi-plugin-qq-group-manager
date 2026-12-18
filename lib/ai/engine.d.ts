@@ -52,6 +52,7 @@ export interface AiHost {
 }
 export interface AiDeps {
     provider?: ChatProvider;
+    memoryProvider?: ChatProvider;
     state?: AiState;
     rng?: () => number;
     now?: () => number;
@@ -67,6 +68,7 @@ export declare class AiEngine {
     /** 外部插件扩展点：提示词风格段 + 输出过滤 */
     readonly hooks: AiHookRegistry;
     private provider;
+    private memoryProvider;
     private names;
     private rng;
     private now;
@@ -232,6 +234,7 @@ export declare class AiEngine {
     private maybeTriggerDialogueReflection;
     /** 发事件到 SDK 总线；监听器异常不能影响回复。 */
     private emit;
+    private getMemoryProvider;
     /**
      * 统一模型调用入口：测量 model_ms、归一化 usage/失败原因，并发 ai.request.start/end。
      * 所有 provider.chat 调用都应走这里，监控插件才能覆盖成功/失败/重试。
