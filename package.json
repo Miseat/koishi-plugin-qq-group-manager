@@ -1,7 +1,7 @@
 {
   "name": "@nestim/koishi-plugin-qq-group-manager",
-  "description": "Koishi QQ群管理插件（OneBot/LLOneBot）：群管命令、权限校验、图片菜单、状态卡片、复读、AI群聊回复、记忆库、识图与自动管控（禁言/踢人）。",
-  "version": "2.0.1-2",
+  "description": "QQGM 主插件：Koishi 一站式 QQ AI 群聊与自主群管 Agent（支持 DeepSeek/Gemini、联网搜索、长期记忆、微攒批风控、群互动工具与独立 WebUI）。",
+  "version": "2.0.1",
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [
@@ -25,15 +25,24 @@
     "qq",
     "group",
     "onebot",
+    "neronet",
     "llonebot",
     "napcat",
     "koishi",
     "koishi-plugin",
     "chatbot",
+    "agent",
+    "deepseek",
+    "gemini",
     "moderation",
     "memory",
     "vision",
-    "ai"
+    "ai",
+    "群管",
+    "AI群聊",
+    "自动群管",
+    "长期记忆",
+    "联网搜索"
   ],
   "devDependencies": {
     "@types/node": "^22.20.5",
@@ -44,7 +53,7 @@
     "koishi": "^4.18.7"
   },
   "koishi": {
-    "description": "QQ群管理插件（群管、自动管控、记忆、识图、AI回复）。",
+    "description": "QQGM 主插件：QQ AI 群聊与自主群管 Agent（DeepSeek/Gemini、联网搜索、长期记忆、自动管控）。",
     "category": "manage",
     "webui": { "title": "主插件", "icon": "webui", "order": 0 }
   },

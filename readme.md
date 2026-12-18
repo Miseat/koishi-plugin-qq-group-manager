@@ -3,9 +3,9 @@
 [![npm version](https://img.shields.io/npm/v/%40nestim%2Fkoishi-plugin-qq-group-manager?style=flat-square)](https://www.npmjs.com/package/@nestim/koishi-plugin-qq-group-manager)
 [![license](https://img.shields.io/npm/l/%40nestim%2Fkoishi-plugin-qq-group-manager?style=flat-square)](./LICENSE)
 
-**QQGM 生态的主插件**：Koishi 的 QQ 群管理 + 受限自主 Agent 群聊内核（OneBot / NeroNet / NapCat / LLOneBot）。
+**QQGM（Chat & Manage AI Bot）生态的主插件**：Koishi 的 QQ AI 群聊 + 受限自主群管 Agent 内核（OneBot / NeroNet / NapCat / LLOneBot）。
 
-集成了群管动作、双层消息管控（规则粗筛 + AI 微攒批语义审查）、受限自主 Agent 闭环（决策持久化 / 衰减风险 / 可回滚撤销 / 异步反思）、Agentic Memory、群互动娱乐与扩展群管工具、联网搜索与网页精读、识图、QQ 卡片/转发解析及定时提醒。默认零数据库开箱即用，状态落在 Koishi 数据目录，也可接入 `qqgm-sqlite` 统一 SQLite。
+集成了拟人化 AI 群聊（DeepSeek / Gemini 原生与 OpenAI 兼容、KV Cache 前缀缓存优化、联网搜索与网页精读、识图、QQ 卡片/转发解析）、受限自主群管 Agent 闭环（规则粗筛 + AI 微攒批语义审查、决策持久化、衰减风险回灌、`[undo]` / `[recall]` 回滚、异步误判反思）、Agentic Memory（按需检索 + 独立记忆归纳/整理接口）、网络重试与 IPv4 兜底、群娱乐互动/扩展群管双入口及定时提醒。默认零数据库开箱即用，也可接入 `qqgm-sqlite` 统一 SQLite 与 `qqgm-webui` 图形化管理台。
 
 ---
 
@@ -205,7 +205,7 @@ git clone https://github.com/Miseat/koishi-plugin-qq-group-manager.git
 cd koishi-plugin-qq-group-manager
 npm install
 npm run build   # TypeScript → lib/（测试加载 lib/，改源码后先 build）
-npm test
+npm test        # 320+ 用例
 ```
 
 源码在 `src/`，构建产物 `lib/` 随包发布。改源码后请通过 `npm run build` 生成 `lib/`，不要手改 `lib/`。

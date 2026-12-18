@@ -2,6 +2,27 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 2.0.1
+
+正式版（收口 `2.0.1-1 ~ 2.0.1-2`，refs #15）。
+
+### 新增与改进
+- **AI 请求层网络韧性与 IPv4 兜底（`src/ai/provider.ts`、`src/ai/engine.ts`）**：
+  - `ChatProvider` 统一 `postJson` 发送路径（覆盖 OpenAI 兼容与 Gemini 原生双链路），遇到底层瞬断（`fetch failed` / `ETIMEDOUT` / `ECONNRESET` / `EPIPE` / `EAI_AGAIN` 等）或 `502` / `503` / `504` 时自动退避重试（默认 `[300, 800]` ms，最多重试 2 次）；`400`/`401`/`402`/`403`/`404`/`422`/`429`/`500` 与超时 `AbortError` 不重试；
+  - 未启用环境代理（`NODE_USE_ENV_PROXY=1`）时，原生 `fetch()` 连接报错后自动切至 `node:https` / `node:http` 并显式指定 `family: 4` 强制 IPv4 兜底，解决无 IPv6 出口容器访问双栈域名触发短超时的问题；
+  - `ChatResult.retries` 与 `ai.request.end` 埋点准确上报网络重试次数。
+- **记忆归纳与整理支持独立接口与 API Key（`src/index.ts`、`src/ai/engine.ts`）**：
+  - 「记忆库」配置组新增 `memoryLearnProvider`（默认 `inherit`，可选 `openai-compatible` / `gemini`）、`memoryLearnBaseUrl`、`memoryLearnApiKey`；
+  - 任一非空（且非 `inherit`）时，`AiEngine` 为 `kind='memory'` 启用独立 `ChatProvider`；同时补齐 `consolidate` 监控埋点的 `groupId`。
+- **文档与市场信息升级（`readme.md`、`package.json`）**：
+  - 全面补全 2.0.0 与 2.0.1 的核心能力、完整方括号指令清单、现行配置项与 SDK v1 说明，更新市场简介与中英文检索关键词。
+
+### 兼容性
+- 100% 向后兼容 `2.0.0`，新增配置项均默认沿用主配置；回滚可执行 `git checkout v2.0.0` 或重装 `@nestim/koishi-plugin-qq-group-manager@2.0.0`。
+
+### 测试
+- 新增 `test/v2-0-1-resilience-memory-api.test.mjs`，全量 `npm test` 320/320 项通过。
+
 ## 2.0.1-2（实验预发布）
 
 > 实验分支 `exp/v2.0.1` 第二次服务器验收版本（refs #15），不会自动进入主线；可按 tag `v2.0.1-2` 回滚。
