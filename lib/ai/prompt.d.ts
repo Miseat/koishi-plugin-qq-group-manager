@@ -33,6 +33,15 @@ export interface PromptInput {
     funToolsEnabled?: boolean;
     /** 是否启用发消息工具（send_message，支持多视角补充与结构化 @） */
     sendMessageEnabled?: boolean;
+    /** 是否优先将 send_message 作为主发言路径（主动攒批场景） */
+    preferSendMessageTool?: boolean;
+    /** 攒批语境摘要（仅主动攒批触发时传入） */
+    burstContext?: {
+        count: number;
+        waitMs: number;
+        lockedUserName?: string;
+        topicName?: string;
+    };
     /** 当前发言人具备管理员/群主/主人权限时，启用对话群管工具 */
     adminToolsEnabled?: boolean;
     /** 是否允许在回复中使用 <at all/>（仅管理员对话允许） */

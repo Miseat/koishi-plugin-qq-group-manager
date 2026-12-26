@@ -2,6 +2,25 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 2.1.0-1（实验预发布）
+
+> 实验分支 `exp/v2.1.0` 第一次服务器验收版本（refs #18），未发布 npm、未合并 `master`；可按 tag `v2.1.0-1` 回滚。
+
+### 新增（refs #18）
+- **前置多句攒批与自适应平滑衰减内置 CD（`src/ai/burst.ts`、`src/ai/engine.ts`）**：
+  - 仅作用于主动发言（`@机器人` 保持即时快回，并会取消合并同群 pending 攒批）；
+  - 命中触发后在调用 LLM 前等待 `aiBurstInitialWaitMs`（默认 5s），不再叠加旧版 `2~6s` `AI_HUMAN_DELAY`；
+  - 每次被锁定用户/同话题消息打断后平滑衰减 `max(aiBurstMinWaitMs(2s), current * decayFactor(0.7))`，并受总时长硬上限（12s）与单批额外消息上限（5 条）兜底。
+- **两层话题池与单向隔离短期新话题缓存槽（`src/ai/topic-cache.ts`、`src/ai/pools.ts`）**：
+  - 原有长期记忆锚点池优先；新增每群 `topicCacheSlotCount`（默认 4）个短期新话题内存槽位（LRU 淘汰 + 25min TTL 回收 + 纯表情/短语气词防噪）；
+  - 严格单向隔离：长期记忆仅可通过 `exportReadyClusters` 只读按簇消费，绝不反写缓存槽。
+- **目标锁定与双人对聊兼容（`src/ai/topic-cache.ts`）**：
+  - 触发瞬间回看短窗并按发言频次、话题相关性、引用/@ 中心度与时间近度联合打分锁定主发言人；兼容同话题双人对聊续期，屏蔽无关路人水消息。
+- **终结型 `send_message` 工具化发言主路径（`src/ai/tools/loop.ts`、`src/ai/tools/qq-actions.ts`、`src/ai/prompt.ts`）**：
+  - `ToolDefinition` 新增 `terminal?: boolean`；开启 `aiBurstEnabled` + `aiPreferSendMessageTool` 时，`send_message` 标记为终结型主发言工具，单轮仅调 `send_message` 且全部成功时直接结束循环（**0 额外 LLM 往返与 Token**），失败照常回喂纠偏；
+  - 保留纯文本兜底、防复读，并将 `afterReply` 钩子、`recordWorkingThread`、`ai.reply.sent` 监控埋点与防幻觉护栏统一对齐。
+- **配置与灰度**：新增 `aiBurstEnabled`（全局默认 `false`，支持 `groupRules` 按群覆盖）及攒批/缓存槽参数，未开启时与 `2.0.2` 行为 100% 一致。
+
 ## 2.0.2
 
 正式版（收口 `2.0.2-1 ~ 2.0.2-2`，closes #16, closes #17；联动 `Miseat/koishi-plugin-qqgm-sqlite#2`）。

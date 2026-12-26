@@ -50,6 +50,7 @@ export declare const Config: Schema<Schemastery.ObjectS<{
         aiPseudoRandom: Schema<boolean, boolean>;
         aiPseudoRandomStep: Schema<number, number>;
         aiMinReplyIntervalSeconds: Schema<number, number>;
+        aiBurstEnabled: Schema<boolean, boolean>;
         aiCooldownNotice: Schema<boolean, boolean>;
         aiDailyGroupTokenLimit: Schema<number, number>;
     }>[], Schemastery.ObjectT<{
@@ -81,6 +82,7 @@ export declare const Config: Schema<Schemastery.ObjectS<{
         aiPseudoRandom: Schema<boolean, boolean>;
         aiPseudoRandomStep: Schema<number, number>;
         aiMinReplyIntervalSeconds: Schema<number, number>;
+        aiBurstEnabled: Schema<boolean, boolean>;
         aiCooldownNotice: Schema<boolean, boolean>;
         aiDailyGroupTokenLimit: Schema<number, number>;
     }>[]>;
@@ -199,6 +201,15 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     aiPseudoRandom: Schema<boolean, boolean>;
     aiPseudoRandomStep: Schema<number, number>;
     aiMinReplyIntervalSeconds: Schema<number, number>;
+    aiBurstEnabled: Schema<boolean, boolean>;
+    aiBurstInitialWaitMs: Schema<number, number>;
+    aiBurstMinWaitMs: Schema<number, number>;
+    aiBurstDecayFactor: Schema<number, number>;
+    aiBurstMaxTotalWaitMs: Schema<number, number>;
+    aiBurstMaxMessages: Schema<number, number>;
+    topicCacheSlotCount: Schema<number, number>;
+    topicCacheTtlMinutes: Schema<number, number>;
+    aiPreferSendMessageTool: Schema<boolean, boolean>;
     aiContextWindow: Schema<number, number>;
     persistAiState: Schema<boolean, boolean>;
     aiContextMaxChars: Schema<number, number>;
@@ -292,6 +303,7 @@ export declare const Config: Schema<Schemastery.ObjectS<{
         aiPseudoRandom: Schema<boolean, boolean>;
         aiPseudoRandomStep: Schema<number, number>;
         aiMinReplyIntervalSeconds: Schema<number, number>;
+        aiBurstEnabled: Schema<boolean, boolean>;
         aiCooldownNotice: Schema<boolean, boolean>;
         aiDailyGroupTokenLimit: Schema<number, number>;
     }>[];
@@ -397,6 +409,15 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     aiPseudoRandom: boolean;
     aiPseudoRandomStep: number;
     aiMinReplyIntervalSeconds: number;
+    aiBurstEnabled: boolean;
+    aiBurstInitialWaitMs: number;
+    aiBurstMinWaitMs: number;
+    aiBurstDecayFactor: number;
+    aiBurstMaxTotalWaitMs: number;
+    aiBurstMaxMessages: number;
+    topicCacheSlotCount: number;
+    topicCacheTtlMinutes: number;
+    aiPreferSendMessageTool: boolean;
     aiContextWindow: number;
     persistAiState: boolean;
     aiContextMaxChars: number;

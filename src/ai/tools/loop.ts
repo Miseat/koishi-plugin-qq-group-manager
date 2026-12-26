@@ -229,6 +229,29 @@ export async function runToolLoop(
       });
     }
 
+    // 终结型工具优化：本轮全部为 terminal 工具且全部业务成功时直接结束循环，0 额外 LLM 往返
+    const allTerminal = calls.length > 0 && calls.every((c) => toolMap.get(c.name)?.terminal === true);
+    const anyFailed = executed.some((item) => {
+      if (!item.trace.ok) return true;
+      const s = String(item.content || '').trim();
+      if (s.startsWith('{') && /^\{\s*"ok"\s*:\s*false\b/.test(s)) return true;
+      return false;
+    });
+    if (allTerminal && !anyFailed) {
+      return {
+        ok: true,
+        text: '',
+        status: res.status,
+        finishReason: res.finishReason,
+        usage,
+        rounds,
+        traces,
+        degradedFromTools,
+        degradedToText,
+        terminatedByTool: true,
+      };
+    }
+
     if (Date.now() - startedAt >= deadlineMs) {
       timedOut = true;
       break;

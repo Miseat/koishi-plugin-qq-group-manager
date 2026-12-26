@@ -61,6 +61,11 @@ export interface SelectOptions {
     relevant?: number;
     /** 最终上限 */
     max?: number;
+    /** 可选：短期新话题缓存槽只读匹配器（仅在未命中长期记忆旧池时生效） */
+    ephemeralMatcher?: (record: ChatRecord) => {
+        id: string;
+        name: string;
+    } | null;
 }
 export interface SelectedContext {
     records: ChatRecord[];
@@ -83,13 +88,19 @@ interface AnchorMatch {
 }
 /** 找出与一条消息最贴近的长期记忆；没有就是 null。 */
 export declare function matchMemory(text: string, anchors: MemoryAnchor[]): AnchorMatch | null;
-/** 给一条消息打标签：时间、话题（记忆锚点）、语气、类型。 */
-export declare function tagRecord(record: ChatRecord, anchors: MemoryAnchor[], now: number): {
+/** 给一条消息打标签：时间、话题（记忆锚点优先，其次短期新话题槽）、语气、类型。 */
+export declare function tagRecord(record: ChatRecord, anchors: MemoryAnchor[], now: number, ephemeralMatcher?: (record: ChatRecord) => {
+    id: string;
+    name: string;
+} | null): {
     tag: MessageTag;
     pool: number;
 };
 /** 把整个上下文窗口分进四个池。 */
-export declare function buildPools(records: ChatRecord[], anchors: AnchorInput[], now?: number): PoolSet;
+export declare function buildPools(records: ChatRecord[], anchors: AnchorInput[], now?: number, ephemeralMatcher?: (record: ChatRecord) => {
+    id: string;
+    name: string;
+} | null): PoolSet;
 /**
  * 选出这次回复要带的上下文。
  *

@@ -67,6 +67,8 @@ export interface SendMessageToolOptions {
     maxCalls?: number;
     /** 连发时第 2 条起的最小间隔（毫秒，默认 900；测试可传 0） */
     pauseMs?: number;
+    /** 是否作为主发言路径（开启后标记为 terminal 终结型工具，纯 send_message 轮次 0 额外往返） */
+    preferToolMode?: boolean;
     /** 实际发送回调（负责过滤、写上下文并调用 host.sendReply） */
     deliver: (payload: {
         text: string;
