@@ -35,6 +35,8 @@ export interface AiHost {
     }): Promise<void>;
     /** 发送系统提示（不引用、不进入 AI 上下文），用于冷却提示等 */
     sendNotice?(session: any, text: string): Promise<void>;
+    /** 写入一条记忆（管理员/主人受控 save_memory 工具使用） */
+    saveMemoryToFile?(userId: string, content: string, scope: any, label?: string): Promise<any>;
     /** 写入自动归纳记忆：add = 新条目；remove = 需要被压缩替换掉的旧条目 */
     commitAutoMemory?(scope: {
         kind: 'group' | 'private';
