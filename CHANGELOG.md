@@ -2,6 +2,33 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 2.1.0
+
+正式版（收口实验版 `2.1.0-1 ~ 2.1.0-3`，closes #18）。
+
+### 新增
+- **前置多句攒批与自适应平滑衰减内置 CD（`src/ai/burst.ts`、`src/ai/engine.ts`）**：
+  - 仅作用于主动发言（`@机器人` 保持即时快回，并会取消合并同群待发攒批）；
+  - 命中触发后在调用 LLM 前静默等待 `aiBurstInitialWaitMs`（默认 5s），不再叠加旧版 `2~6s` 随机拟人延迟；
+  - 每次被锁定用户/同话题消息打断后平滑衰减 `max(aiBurstMinWaitMs(2s), current * decayFactor(0.7))`，并受总时长硬上限（12s）与单批额外消息上限（5 条）兜底。
+- **两层话题池与单向隔离短期新话题缓存槽（`src/ai/topic-cache.ts`、`src/ai/pools.ts`）**：
+  - 原有长期记忆锚点池优先；新增每群 `topicCacheSlotCount`（默认 4）个临时新话题内存槽位（LRU 淘汰 + 25min TTL 回收 + 纯表情/短语气词防噪），与长期记忆严格单向隔离。
+- **目标锁定与双人对聊兼容（`src/ai/topic-cache.ts`）**：
+  - 触发瞬间回看短窗并按发言频次、话题相关性、引用/@ 中心度与时间近度联合打分锁定主发言人；兼容同话题双人对聊续期，忽略无关路人消息。
+- **终结型 `send_message` 工具化发言主路径（`src/ai/tools/loop.ts`、`src/ai/tools/qq-actions.ts`、`src/ai/prompt.ts`）**：
+  - `ToolDefinition` 新增 `terminal?: boolean`；开启 `aiBurstEnabled` + `aiPreferSendMessageTool` 时，单轮仅调 `send_message` 且全部成功直接结束循环（0 额外 LLM 往返与 Token），失败照常回喂纠偏；保留纯文本兜底与防幻觉护栏。
+
+### 优化
+- **重组主插件 Config Schema 分组（`src/index.ts`）**：入群审核 3 项迁入「基础设置」（15 项）；原「娱乐设置」8 项与复读 4 项合并为「娱乐与互动」（12 项）；原 65 项「AI 回复」拆分为 5 个均衡子分组（`AI 模型与人设` / `AI 触发与冷却` / `AI 攒批与话题` / `AI 上下文与识图` / `AI 联网与读网页`），共 14 组。
+- **全量配置项人话文案（`src/index.ts`）**：全部 14 个分组及 `groupRules` / `customCommands` / `aiPersonas` 子字段统一改写为 `简短人话标题：大白话说明`，去掉开发黑话，配合 `qqgm-webui 1.2.3` 自动拆分消除复读。
+
+### 兼容性
+- 100% 向后兼容 `2.0.2`；`aiBurstEnabled` 全局默认 `false`，所有配置键名、类型、默认值与 `koishi.yml` 路径不变，无需迁移。
+- 回滚可执行 `git checkout v2.0.2` 或重装 `@nestim/koishi-plugin-qq-group-manager@2.0.2`。
+
+### 测试
+- `npm run build` 零报错；全量 `npm test` 332/332 通过。
+
 ## 2.1.0-3（实验预发布）
 
 > 实验分支 `exp/v2.1.0` 第三次服务器验收版本（refs #18），未发布 npm、未合并 `master`；可按 tag `v2.1.0-3` 回滚。
