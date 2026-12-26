@@ -945,13 +945,14 @@ export class AiEngine {
    */
   async organizeNow(session: any): Promise<{
     ok: boolean;
+    before: number;
     categories: number;
     removed: number;
     after: number;
     reason: string;
   }> {
     const ctx = this.scopeForSession(session);
-    if (!ctx) return { ok: false, categories: 0, removed: 0, after: 0, reason: "no-scope" };
+    if (!ctx) return { ok: false, before: 0, categories: 0, removed: 0, after: 0, reason: "no-scope" };
 
     let autoBlocks: string[] = [];
     try {
@@ -963,9 +964,10 @@ export class AiEngine {
       autoBlocks = [];
     }
     if (!autoBlocks.length) {
-      return { ok: false, categories: 0, removed: 0, after: 0, reason: "empty" };
+      return { ok: false, before: 0, categories: 0, removed: 0, after: 0, reason: "empty" };
     }
 
+    const before = autoBlocks.length;
     const byCategory = new Map<string, string[]>();
     for (const block of autoBlocks) {
       const category = memoryBlockCategory(block);
@@ -976,7 +978,7 @@ export class AiEngine {
 
     const maxChars = Math.max(40, Number(this.config.memoryLearnConsolidateMaxChars) || 90);
     let categories = 0;
-    let removed = 0;
+    let estimatedRemoved = 0;
     for (const [category, list] of byCategory) {
       if (list.length < 2) continue;
       try {
@@ -989,21 +991,29 @@ export class AiEngine {
           category,
         });
         categories += 1;
-        removed += list.length - 1;
+        estimatedRemoved += list.length - 1;
       } catch (error: any) {
         this.host.logger?.warn?.(`[memory-organize] 压缩失败（${category}）: ${String(error)}`);
       }
     }
 
-    let after = autoBlocks.length - removed;
+    let after = Math.max(0, before - estimatedRemoved);
+    let rereadOk = false;
     try {
       const content = await this.host.readMemoryFile(ctx.scope);
       after = splitMemoryBlocks(content)
         .map((item) => item.text)
         .filter((item) => isAutoMemoryBlock(item)).length;
+      rereadOk = true;
     } catch { /* ignore */ }
+    const removed = rereadOk ? Math.max(0, before - after) : estimatedRemoved;
+    if (categories > 0 && rereadOk && after >= before) {
+      this.host.logger?.warn?.(
+        `[memory-organize] 合并后自动记忆条数未减少（before=${before}, after=${after}），请检查记忆后端删除逻辑`,
+      );
+    }
 
-    return { ok: true, categories, removed, after, reason: "manual" };
+    return { ok: true, before, categories, removed, after, reason: "manual" };
   }
 
   private async summarizeRecords(

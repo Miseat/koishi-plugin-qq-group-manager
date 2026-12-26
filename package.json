@@ -1,7 +1,7 @@
 {
   "name": "@nestim/koishi-plugin-qq-group-manager",
   "description": "QQGM 主插件：Koishi 一站式 QQ AI 群聊与自主群管 Agent（支持 DeepSeek/Gemini、联网搜索、长期记忆、微攒批风控、群互动工具与独立 WebUI）。",
-  "version": "2.0.2-1",
+  "version": "2.0.2-2",
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [

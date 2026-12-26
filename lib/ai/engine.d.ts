@@ -188,6 +188,7 @@ export declare class AiEngine {
      */
     organizeNow(session: any): Promise<{
         ok: boolean;
+        before: number;
         categories: number;
         removed: number;
         after: number;

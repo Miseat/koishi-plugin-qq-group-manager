@@ -1139,13 +1139,16 @@ class QQGroupManagerService extends koishi_1.Service {
                     topicId,
                     sourceSeqs,
                 });
+                const removedCount = typeof store.lastCommitRemoved === 'number'
+                    ? store.lastCommitRemoved
+                    : remove.size;
                 try {
                     this.events?.emit?.('memory.committed', {
                         scopeKind: scope && scope.kind,
                         scopeId: scope && scope.id,
                         category: category || '其他',
                         chars: add.length,
-                        removed: remove.size,
+                        removed: removedCount,
                         at: Date.now(),
                     });
                 }
@@ -1164,6 +1167,7 @@ class QQGroupManagerService extends koishi_1.Service {
                 }
                 kept.push(item);
             }
+            const actualRemoved = blocks.length - kept.length;
             if (insertAt < 0)
                 insertAt = kept.length;
             kept.splice(insertAt, 0, block);
@@ -1175,7 +1179,7 @@ class QQGroupManagerService extends koishi_1.Service {
                     scopeId: scope && scope.id,
                     category: category || '其他',
                     chars: add.length,
-                    removed: remove.size,
+                    removed: actualRemoved,
                     at: Date.now(),
                 });
             }

@@ -2,6 +2,15 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 2.0.2-2（实验预发布）
+
+> 实验分支 `exp/v2.0.2` 第二次服务器验收版本（refs #17，联动 `Miseat/koishi-plugin-qqgm-sqlite#2`），不会自动进入主线；可按 tag `v2.0.2-2` 回滚。
+
+### 修复（refs #17）
+- **`organizeNow()` 与 `commitAutoMemory()` 改为按真实删除结果统计（`src/ai/engine.ts`、`src/service.js`）**：
+  - `organizeNow()` 返回新增 `before` 字段，重读记忆成功后按 `Math.max(0, before - after)` 计算真实 `removed`；若合并后条数未减少则输出告警日志，防止底层删库异常时虚报删除数误导 AI 编造整理前条数；
+  - `service.commitAutoMemory()` 上报监控事件 `memory.committed` 时，SQLite 分支优先取 `store.lastCommitRemoved`，Markdown 分支取实际过滤掉的条数，返回值保持 100% 兼容。
+
 ## 2.0.2-1（实验预发布）
 
 > 实验分支 `exp/v2.0.2` 第一次服务器验收版本（refs #16），不会自动进入主线；可按 tag `v2.0.2-1` 回滚。

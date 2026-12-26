@@ -170,6 +170,7 @@ test('organizeNow 只合并同分类的自动记忆，手动记忆保留', async
   try {
     const result = await engine.organizeNow({ guildId: GROUP, userId: '1', platform: 'onebot' });
     assert.equal(result.ok, true);
+    assert.equal(result.before, 2);
     assert.equal(result.categories, 1);
     assert.equal(result.removed, 1);
     assert.equal(result.after, 1);
@@ -180,6 +181,71 @@ test('organizeNow 只合并同分类的自动记忆，手动记忆保留', async
   } finally {
     engine.dispose();
   }
+});
+
+test('organizeNow 底层删除失效时不虚报 removed 并输出 warn', async () => {
+  let current = [
+    '## 2026/11/17 10:00:00 · 自动归纳 · 人物关系',
+    '大嫂玩绝区零',
+    '',
+    '---',
+    '',
+    '## 2026/11/17 11:00:00 · 自动归纳 · 人物关系',
+    '大嫂抽卡常出双金',
+  ].join('\n');
+  const warns = [];
+  const host = {
+    config: { aiEnabled: true, memoryLearnConsolidateMaxChars: 90 },
+    logger: { warn: (msg) => warns.push(String(msg)) },
+    readMemoryFile: async () => current,
+    memoryScopeOf: () => ({ kind: 'group', id: GROUP }),
+    saveMemoryToFile: async () => {},
+    commitAutoMemory: async (_scope, payload) => {
+      const block = `## 2026/11/18 12:00:00 · 自动归纳 · ${payload.category}\n${payload.add}`;
+      current = `${current}\n\n---\n\n${block}\n`;
+      return block;
+    },
+  };
+  const engine = new AiEngine(host, { provider: fakeProvider() });
+  try {
+    const result = await engine.organizeNow({ guildId: GROUP, userId: '1', platform: 'onebot' });
+    assert.equal(result.ok, true);
+    assert.equal(result.before, 2);
+    assert.equal(result.categories, 1);
+    assert.equal(result.after, 3);
+    assert.equal(result.removed, 0);
+    assert.ok(warns.some((w) => w.includes('未减少')));
+  } finally {
+    engine.dispose();
+  }
+});
+
+test('service.commitAutoMemory 在 SQLite 模式按 lastCommitRemoved 上报真实删除数', async () => {
+  const emitted = [];
+  const { createRequire } = await import('node:module');
+  const req = createRequire(import.meta.url);
+  const { QQGroupManagerService } = req('../lib/service.js');
+  const fakeStore = {
+    lastCommitRemoved: 0,
+    commit(_scope, payload) {
+      this.lastCommitRemoved = 1;
+      return `## 2026/12/26 14:30:00 · 自动归纳 · ${payload.category}\n${payload.add}`;
+    },
+  };
+  const fakeService = Object.create(QQGroupManagerService.prototype);
+  fakeService.runMemoryWriteLocked = (fn) => fn();
+  fakeService.getMemoryStore = () => fakeStore;
+  fakeService.events = { emit: (name, data) => emitted.push({ name, data }) };
+
+  await fakeService.commitAutoMemory({ kind: 'group', id: GROUP }, {
+    add: '合并结果',
+    remove: ['旧1', '旧2', '旧3'],
+    label: '自动归纳',
+    category: '偏好立场',
+  });
+  const evt = emitted.find((e) => e.name === 'memory.committed');
+  assert.ok(evt);
+  assert.equal(evt.data.removed, 1);
 });
 
 test('organizeNow 没有同类可合并时返回 0 类', async () => {
