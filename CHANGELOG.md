@@ -2,6 +2,19 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 2.0.2-1（实验预发布）
+
+> 实验分支 `exp/v2.0.2` 第一次服务器验收版本（refs #16），不会自动进入主线；可按 tag `v2.0.2-1` 回滚。
+
+### 新增与修复（refs #16）
+- **新增管理员/主人受控 `save_memory` 工具（`src/ai/engine.ts`）**：
+  - 群主/管理员/插件主人明确要求“记住某事”时，AI 可直接调用 `save_memory` 正式写入长期记忆库（支持可选 `category` 分类），替代此前仅靠口头承诺而无写入工具的缺口；普通成员不挂载。
+- **全面补强防“嘴上假执行”幻觉护栏（`src/ai/agent/action-guard.ts`、`src/ai/engine.ts`、`src/ai/prompt.ts`）**：
+  - 新增 `isToolTraceSucceeded()`，将 `ok=true` 但业务返回 `{"ok":false}` 的工具调用判定为未成功执行；
+  - 扩展拦截范围至 `memory_save`（写入记忆库/小本本）、`memory_maintain`（整理/归纳/压缩）、`memory_read`（检索记忆库/历史记录）、`web`（联网搜索/读取网页）及群管/公告/互动口语变体，同时避免误伤“我记得”“没法写入记忆”等正常表述；
+  - 在 `send_message` 发送回调内增加防绕过拦截，防止模型通过 `send_message` 跳过主输出护栏发出未调工具的幻觉消息；
+  - 取消 `guardTools.length > 0` 限制：无对应工具/权限时直接诚实纠偏（不再假装已记下/已执行），有对应工具时触发补救工具轮 `action-guard-retry`。
+
 ## 2.0.1
 
 正式版（收口 `2.0.1-1 ~ 2.0.1-2`，refs #15）。
