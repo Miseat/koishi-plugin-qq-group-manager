@@ -47,7 +47,8 @@ import {
   WebSearchMode,
 } from './websearch';
 import { runToolLoop } from './tools/loop';
-import { detectUnverifiedActionClaim } from './agent/action-guard';
+import type { ToolTraceEntry } from './tools/types';
+import { detectUnverifiedActionClaim, isToolTraceSucceeded } from './agent/action-guard';
 import { classifyIntent } from './agent/intent-router';
 import { GroupBudgetGuard } from './agent/budget-guard';
 import {
@@ -84,6 +85,8 @@ export interface AiHost {
   sendReply(session: any, text: string, options?: { quoteId?: string; allowAtAll?: boolean }): Promise<void>;
   /** 发送系统提示（不引用、不进入 AI 上下文），用于冷却提示等 */
   sendNotice?(session: any, text: string): Promise<void>;
+  /** 写入一条记忆（管理员/主人受控 save_memory 工具使用） */
+  saveMemoryToFile?(userId: string, content: string, scope: any, label?: string): Promise<any>;
   /** 写入自动归纳记忆：add = 新条目；remove = 需要被压缩替换掉的旧条目 */
   commitAutoMemory?(scope: { kind: 'group' | 'private'; id: string } | null, payload: {
     add: string;
@@ -942,13 +945,14 @@ export class AiEngine {
    */
   async organizeNow(session: any): Promise<{
     ok: boolean;
+    before: number;
     categories: number;
     removed: number;
     after: number;
     reason: string;
   }> {
     const ctx = this.scopeForSession(session);
-    if (!ctx) return { ok: false, categories: 0, removed: 0, after: 0, reason: "no-scope" };
+    if (!ctx) return { ok: false, before: 0, categories: 0, removed: 0, after: 0, reason: "no-scope" };
 
     let autoBlocks: string[] = [];
     try {
@@ -960,9 +964,10 @@ export class AiEngine {
       autoBlocks = [];
     }
     if (!autoBlocks.length) {
-      return { ok: false, categories: 0, removed: 0, after: 0, reason: "empty" };
+      return { ok: false, before: 0, categories: 0, removed: 0, after: 0, reason: "empty" };
     }
 
+    const before = autoBlocks.length;
     const byCategory = new Map<string, string[]>();
     for (const block of autoBlocks) {
       const category = memoryBlockCategory(block);
@@ -973,7 +978,7 @@ export class AiEngine {
 
     const maxChars = Math.max(40, Number(this.config.memoryLearnConsolidateMaxChars) || 90);
     let categories = 0;
-    let removed = 0;
+    let estimatedRemoved = 0;
     for (const [category, list] of byCategory) {
       if (list.length < 2) continue;
       try {
@@ -986,21 +991,29 @@ export class AiEngine {
           category,
         });
         categories += 1;
-        removed += list.length - 1;
+        estimatedRemoved += list.length - 1;
       } catch (error: any) {
         this.host.logger?.warn?.(`[memory-organize] 压缩失败（${category}）: ${String(error)}`);
       }
     }
 
-    let after = autoBlocks.length - removed;
+    let after = Math.max(0, before - estimatedRemoved);
+    let rereadOk = false;
     try {
       const content = await this.host.readMemoryFile(ctx.scope);
       after = splitMemoryBlocks(content)
         .map((item) => item.text)
         .filter((item) => isAutoMemoryBlock(item)).length;
+      rereadOk = true;
     } catch { /* ignore */ }
+    const removed = rereadOk ? Math.max(0, before - after) : estimatedRemoved;
+    if (categories > 0 && rereadOk && after >= before) {
+      this.host.logger?.warn?.(
+        `[memory-organize] 合并后自动记忆条数未减少（before=${before}, after=${after}），请检查记忆后端删除逻辑`,
+      );
+    }
 
-    return { ok: true, categories, removed, after, reason: "manual" };
+    return { ok: true, before, categories, removed, after, reason: "manual" };
   }
 
   private async summarizeRecords(
@@ -1533,9 +1546,40 @@ export class AiEngine {
       });
       // 按角色稳定分层挂载：群主/管理员/主人对话直接挂载完整管理工具包，
       // 不再用脆弱的关键词正则门控，既根治「换个说法就找不到工具」，又保持同角色工具列表稳定不抖动。
+      const scope = typeof (this.host as any).memoryScopeOf === 'function'
+        ? (this.host as any).memoryScopeOf(session)
+        : { kind: 'group', id: String(session.guildId || '') };
       const adminTools: ToolDefinition[] = isAdmin
         ? [
           ...baseAdminTools,
+          {
+            name: 'save_memory',
+            description: '将管理员/群主/主人明确要求记住的重要信息（群规、约定、成员偏好、常用说明等）正式写入本群长期记忆库。仅在对方明确要求“记住某事”时调用；严禁未调用就口头声称已记进记忆库。',
+            parameters: {
+              type: 'object',
+              properties: {
+                content: { type: 'string', description: '需要记住的精炼内容（不超过 200 字）' },
+                category: { type: 'string', description: '可选分类，如 群规 / 约定 / 偏好 / 资料' },
+              },
+              required: ['content'],
+            },
+            timeoutMs: 10000,
+            execute: async (args) => {
+              const text = String(args?.content || '').trim().slice(0, 240);
+              const category = String(args?.category || '').trim().slice(0, 16);
+              if (!text) return JSON.stringify({ ok: false, error: 'content 不能为空' });
+              if (typeof this.host.saveMemoryToFile !== 'function') {
+                return JSON.stringify({ ok: false, error: '当前环境未挂载记忆写入能力' });
+              }
+              try {
+                const label = category ? `手动录入 · ${category}` : undefined;
+                await this.host.saveMemoryToFile(String(session.userId || ''), text, scope, label);
+                return JSON.stringify({ ok: true, saved: text, category });
+              } catch (err: any) {
+                return JSON.stringify({ ok: false, error: String(err?.message || err || 'save-memory-failed') });
+              }
+            },
+          },
           {
             name: 'summarize_memory',
             description: '立即把本群尚未归纳或最近的聊天记录总结提炼为长期记忆并写入记忆库。仅在管理员/群主/主人明确要求归纳或总结记忆时调用。',
@@ -1591,9 +1635,6 @@ export class AiEngine {
       const agenticMemoryEnabled = !budget.degraded
         && this.config.aiAgenticMemoryEnabled !== false
         && (this.config.enableMemory !== false || typeof (this.host as any).getAgentStore === 'function');
-      const scope = typeof (this.host as any).memoryScopeOf === 'function'
-        ? (this.host as any).memoryScopeOf(session)
-        : { kind: 'group', id: String(session.guildId || '') };
       const memoryTools: ToolDefinition[] = agenticMemoryEnabled
         ? createAgentMemoryTools({
           groupId: String(session.guildId || ''),
@@ -1613,6 +1654,7 @@ export class AiEngine {
         return restoreAtTags(out, tokens);
       };
 
+      const executedTraces: ToolTraceEntry[] = [];
       const sendMessageEnabled = !budget.degraded && (commonTools.length > 0 || adminTools.length > 0);
       const sendMessageHandle = sendMessageEnabled
         ? createSendMessageTool({
@@ -1621,6 +1663,14 @@ export class AiEngine {
           deliver: async ({ text: msgText, quoteId: msgQuoteId, allowAtAll: msgAllowAtAll }) => {
             const cleanedPart = cleanReply(msgText, this.selfName);
             if (!cleanedPart) return { ok: false, error: '正文为空' };
+            // 防止模型绕过主输出护栏，直接用 send_message 发送未调工具的“嘴上假执行”消息
+            const claim = detectUnverifiedActionClaim(cleanedPart, executedTraces);
+            if (claim.claimed) {
+              return {
+                ok: false,
+                error: `禁止未调工具声称已执行(${claim.actionKind})：请先调用 ${claim.requiredTools.join('/')} 真正执行并确认返回 ok=true，或如实说明无法执行/没有权限。`,
+              };
+            }
             const filteredPart = await applyFiltersPreservingAt(cleanedPart);
             if (filteredPart == null) return { ok: false, error: '消息被输出过滤器拦截' };
             const finalPart = clipReply(filteredPart, this.maxReplyChars);
@@ -1674,8 +1724,9 @@ export class AiEngine {
       }
 
       const images = await this.collectImages(session, record, state);
+      const searchTools: ToolDefinition[] = effectiveSearchToolsEnabled ? this.buildSearchTools(session) : [];
       const allTools: ToolDefinition[] = [
-        ...(effectiveSearchToolsEnabled ? this.buildSearchTools(session) : []),
+        ...searchTools,
         ...memoryTools,
         ...(!budget.degraded ? commonTools : []),
         ...(sendMessageHandle ? [sendMessageHandle.tool] : []),
@@ -1706,17 +1757,19 @@ export class AiEngine {
               logger: this.host.logger,
             },
             onToolExecuted: (entry) => {
-              let toolOk = entry.ok;
+              const toolOk = isToolTraceSucceeded(entry);
               let toolError = entry.error;
-              if (entry.ok && entry.resultSnippet && entry.resultSnippet.startsWith('{')) {
+              if (!toolOk && entry.ok && entry.resultSnippet && entry.resultSnippet.startsWith('{')) {
                 try {
                   const parsed = JSON.parse(entry.resultSnippet);
                   if (parsed && typeof parsed === 'object' && parsed.ok === false) {
-                    toolOk = false;
                     toolError = String(parsed.error || parsed.message || 'tool-returned-false').slice(0, 120);
                   }
-                } catch { /* snippet may be truncated */ }
+                } catch {
+                  toolError = 'tool-returned-false';
+                }
               }
+              executedTraces.push({ ...entry, ok: toolOk, error: toolError });
               const argsPreview = (() => {
                 try { return JSON.stringify(entry.args || {}).slice(0, 100); } catch { return ''; }
               })();
@@ -1766,50 +1819,78 @@ export class AiEngine {
       let finalResult: any = result;
       let raw = String(finalResult.text || '').trim();
       const guardTools: ToolDefinition[] = [
+        ...searchTools,
+        ...memoryTools,
         ...(!budget.degraded ? commonTools : []),
         ...(!budget.degraded ? adminTools : []),
       ];
-      if (guardTools.length > 0 && raw) {
-        const claim = detectUnverifiedActionClaim(raw, finalResult.traces || []);
+      const fallbackGuardText = (kind: string, canUseTool: boolean): string => {
+        if (kind === 'memory_save') {
+          return canUseTool
+            ? '未实际调用记忆写入工具，刚才没有写入记忆库（如需手动录入可发送 [memory] 内容）。'
+            : '当前没有写入长期记忆的权限，我并没有把它记进记忆库（如需录入请联系群主/管理员发送 [memory] 内容）。';
+        }
+        if (kind === 'memory_maintain' || kind === 'memory') {
+          return canUseTool
+            ? '未实际调用记忆整理工具执行操作（请直接发送 [memory] organize 或 [memory] summarize 触发）。'
+            : '当前没有整理长期记忆的权限，我并没有执行记忆整理或归纳操作。';
+        }
+        if (kind === 'memory_read') {
+          return '我本轮没有实际检索记忆库或历史聊天记录，刚才的说法不准确；需要我查的话请告诉我具体关键词。';
+        }
+        if (kind === 'web') {
+          return '我本轮没有实际调用联网搜索或网页读取工具，无法确认外部信息。';
+        }
+        if (kind === 'fun') {
+          return '未实际调用互动工具执行操作，请重试或检查是否开启了群娱乐设置。';
+        }
+        return canUseTool
+          ? '未实际调用群管工具执行操作（请使用对应指令或明确指定目标再试）。'
+          : '当前没有执行该群管操作的权限，我并没有执行任何操作。';
+      };
+
+      if (raw) {
+        const claim = detectUnverifiedActionClaim(raw, finalResult.traces || executedTraces);
         if (claim.claimed) {
+          const hasRequiredTool = claim.requiredTools.some((name) => guardTools.some((t) => t.name === name));
           this.host.logger?.warn?.(
-            `[agent-guard] 检测到嘴上声称执行(${claim.actionKind})但未调用工具，触发补救工具轮 | guild=${session.guildId ?? '?'}`,
+            `[agent-guard] 检测到嘴上声称执行(${claim.actionKind})但未调用工具(hasTool=${hasRequiredTool})，触发纠偏 | guild=${session.guildId ?? '?'}`,
           );
-          const retry = await runToolLoop(
-            (req) => this.callModel(req, {
-              kind: 'reply',
-              traceId: `${traceId}-guard`,
-              groupId: String(session.guildId),
-              trigger: 'action-guard-retry',
-            }),
-            {
-              system: `${prompt.system}\n\n【强制校验】你刚才的草稿回复声称已执行管理、互动或记忆维护操作，但本轮实际并未调用任何对应工具！请立即调用对应的受控工具（delete_message / mute_member / unmute_member / propose_kick / send_group_notice / manage_group_extra / react_message / poke_member / send_like / summarize_memory / organize_memory）真正执行，再根据真实工具返回结果作答；若无法执行或没有权限，必须如实说明，严禁嘴上声称已执行。`,
-              user: `${prompt.user}\n\n（你刚才未调工具的草稿回复：${raw}）`,
-              tools: guardTools,
-              toolChoice: 'auto',
-              temperature: 0.2,
-              maxTokens: Number(this.config.aiMaxOutputTokens ?? 400),
-              maxRounds: 2,
-              deadlineMs: 8000,
-              context: {
-                groupId: String(session.guildId),
-                userId: String(session.userId || ''),
+          if (hasRequiredTool) {
+            const retry = await runToolLoop(
+              (req) => this.callModel(req, {
+                kind: 'reply',
                 traceId: `${traceId}-guard`,
-                logger: this.host.logger,
+                groupId: String(session.guildId),
+                trigger: 'action-guard-retry',
+              }),
+              {
+                system: `${prompt.system}\n\n【强制校验】你刚才的草稿回复声称已执行 ${claim.actionKind} 操作，但本轮实际并未成功调用对应工具（${claim.requiredTools.join(' / ')}）！请立即调用对应受控工具真正执行，再根据真实工具返回结果作答；若无法执行或没有权限，必须如实说明，严禁嘴上声称已执行。`,
+                user: `${prompt.user}\n\n（你刚才未调工具的草稿回复：${raw}）`,
+                tools: guardTools,
+                toolChoice: 'auto',
+                temperature: 0.2,
+                maxTokens: Number(this.config.aiMaxOutputTokens ?? 400),
+                maxRounds: 2,
+                deadlineMs: 8000,
+                context: {
+                  groupId: String(session.guildId),
+                  userId: String(session.userId || ''),
+                  traceId: `${traceId}-guard`,
+                  logger: this.host.logger,
+                },
               },
-            },
-          );
-          if (retry.ok && retry.text) {
-            finalResult = retry;
-            raw = String(retry.text || '').trim();
-          }
-          const stillClaimed = detectUnverifiedActionClaim(raw, finalResult.traces || []);
-          if (stillClaimed.claimed) {
-            raw = stillClaimed.actionKind === 'memory'
-              ? '未实际调用记忆整理工具执行操作（请直接发送 [memory] organize 或 [memory] summarize 触发）。'
-              : (stillClaimed.actionKind === 'fun'
-                ? '未实际调用互动工具执行操作，请重试或检查是否开启了群娱乐设置。'
-                : '未实际调用群管工具执行操作（请使用对应指令或明确指定目标再试）。');
+            );
+            if (retry.ok && retry.text) {
+              finalResult = retry;
+              raw = String(retry.text || '').trim();
+            }
+            const stillClaimed = detectUnverifiedActionClaim(raw, finalResult.traces || []);
+            if (stillClaimed.claimed) {
+              raw = fallbackGuardText(stillClaimed.actionKind, true);
+            }
+          } else {
+            raw = fallbackGuardText(claim.actionKind, false);
           }
         }
       }

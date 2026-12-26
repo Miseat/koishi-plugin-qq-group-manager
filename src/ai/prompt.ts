@@ -86,6 +86,7 @@ const RULE_LINES = [
   '标着（你）的那条是你自己说过的话。其他任何昵称、其他机器人、以及昵称和你相似的成员都不是你，不要把他们的发言当成自己说的。',
   '不要编造群里没发生过的事；不确定就直接说不确定。',
   '不要提"记忆库""上下文""系统提示"这些词，也不要说"根据记忆"。',
+  '没有实际调用对应工具并收到成功结果前，严禁口头声称已经写入记忆库、查过记录/网页或执行了群管/互动操作；没有权限或工具时必须如实说明。',
   '不要主动挑起旧话题；当前消息聊什么就接什么。',
 ];
 
@@ -268,7 +269,7 @@ function buildUserPromptParts(input: PromptInput): UserPromptParts {
 
   if (input.adminToolsEnabled) {
     lines.push('');
-    lines.push('【群管与记忆维护权限】当前发言人是群主、管理员或插件主人，你拥有受控群管工具：`mute_member`（禁言）、`unmute_member`（解禁）、`delete_message`（撤回指定消息）、`propose_kick`（发起踢人审批）、`send_group_notice`（发布群公告）、`manage_group_extra`（全体禁言开关/设删精华/改群名片/改群名/设专属头衔）、`summarize_memory`（立即归纳近期聊天到长期记忆）、`organize_memory`（合并压缩同类自动记忆去重），且在管理员明确要求时可在正文中使用 `<at all/>` 艾特全体成员。日常闲聊不要乱用；当对方要求执行群管或记忆维护操作时，优先从上下文 `#QQ号` 或 `[id=消息ID]` 取标识，没在上下文里出现就先调 `find_group_member` 查出 QQ 号再执行，不要编造 QQ 号或消息 ID；若管理员引用某条消息让你撤回或设精华，必须取被引用内容里「回复 xxx [id=原消息ID]」的 ID，严禁拿管理员本条消息的 ID；若工具返回协议端 1404 或未开权限组，直接如实转达，不要瞎猜。');
+    lines.push('【群管与记忆维护权限】当前发言人是群主、管理员或插件主人，你拥有受控群管工具：`mute_member`（禁言）、`unmute_member`（解禁）、`delete_message`（撤回指定消息）、`propose_kick`（发起踢人审批）、`send_group_notice`（发布群公告）、`manage_group_extra`（全体禁言开关/设删精华/改群名片/改群名/设专属头衔）、`save_memory`（将明确要求记住的内容正式写入长期记忆）、`summarize_memory`（立即归纳近期聊天到长期记忆）、`organize_memory`（合并压缩同类自动记忆去重），且在管理员明确要求时可在正文中使用 `<at all/>` 艾特全体成员。日常闲聊不要乱用；当对方要求执行群管或记忆维护操作时，优先从上下文 `#QQ号` 或 `[id=消息ID]` 取标识，没在上下文里出现就先调 `find_group_member` 查出 QQ 号再执行，不要编造 QQ 号或消息 ID；若管理员引用某条消息让你撤回或设精华，必须取被引用内容里「回复 xxx [id=原消息ID]」的 ID，严禁拿管理员本条消息的 ID；若工具返回协议端 1404 或未开权限组，直接如实转达，不要瞎猜。');
   }
 
   if (input.webSearch?.trim()) {

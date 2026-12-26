@@ -2,6 +2,53 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 2.0.2
+
+正式版（收口 `2.0.2-1 ~ 2.0.2-2`，closes #16, closes #17；联动 `Miseat/koishi-plugin-qqgm-sqlite#2`）。
+
+### 新增与修复
+
+- **新增管理员/群主/主人受控 `save_memory` 工具（closes #16）**：
+  - 群主/管理员/插件主人明确要求“记住某事”时，AI 可直接调用 `save_memory`（支持可选 `category` 分类）正式写入长期记忆库，补齐此前无写入工具导致口头承诺的缺口；普通成员不挂载。
+- **全面补强 5 层防“嘴上假执行”幻觉护栏（closes #16）**：
+  - 新增 `isToolTraceSucceeded()`，拦截 `ok=true` 但业务 JSON 返回 `{"ok":false}` 的伪成功结果；
+  - 拦截范围扩展至全部 11 类工具动作（含记忆写入/维护/检索、联网搜索与读网页、群管/公告/互动口语变体），同时放行正常回忆（“我记得”）和否定陈述；
+  - 取消旧版工具存在限制：有对应工具时触发 `action-guard-retry` 要求当场调工具再作答，无工具/无权限时直接诚实纠偏不假装；
+  - 在 `send_message` 发送回调内增加防绕过拦截，并在 `prompt.ts` 增加未调工具严禁声称已执行的红线。
+- **记忆整理与自动提交按真实删除结果统计（closes #17）**：
+  - `organizeNow()` 返回新增 `before` 字段，重读记忆成功后按 `Math.max(0, before - after)` 计算真实 `removed`；若合并后条数未减少则输出告警日志，防止底层删库异常时虚报删除数；
+  - `service.commitAutoMemory()` 上报监控事件 `memory.committed` 时，SQLite 分支优先使用 `store.lastCommitRemoved`，Markdown 分支使用实际过滤掉的条数。
+
+### 兼容性
+
+- 100% 向后兼容 `2.0.1`；推荐搭配 `@nestim/koishi-plugin-qqgm-sqlite@1.2.1` 使用。回滚可执行 `git checkout v2.0.1` 或重装 `@nestim/koishi-plugin-qq-group-manager@2.0.1`。
+
+### 测试
+
+- 新增 `test/v2-0-2-action-guard.test.mjs` 与记忆删除统计单测，全量 `npm test` 327/327 通过。
+
+## 2.0.2-2（实验预发布）
+
+> 实验分支 `exp/v2.0.2` 第二次服务器验收版本（refs #17，联动 `Miseat/koishi-plugin-qqgm-sqlite#2`），不会自动进入主线；可按 tag `v2.0.2-2` 回滚。
+
+### 修复（refs #17）
+- **`organizeNow()` 与 `commitAutoMemory()` 改为按真实删除结果统计（`src/ai/engine.ts`、`src/service.js`）**：
+  - `organizeNow()` 返回新增 `before` 字段，重读记忆成功后按 `Math.max(0, before - after)` 计算真实 `removed`；若合并后条数未减少则输出告警日志，防止底层删库异常时虚报删除数误导 AI 编造整理前条数；
+  - `service.commitAutoMemory()` 上报监控事件 `memory.committed` 时，SQLite 分支优先取 `store.lastCommitRemoved`，Markdown 分支取实际过滤掉的条数，返回值保持 100% 兼容。
+
+## 2.0.2-1（实验预发布）
+
+> 实验分支 `exp/v2.0.2` 第一次服务器验收版本（refs #16），不会自动进入主线；可按 tag `v2.0.2-1` 回滚。
+
+### 新增与修复（refs #16）
+- **新增管理员/主人受控 `save_memory` 工具（`src/ai/engine.ts`）**：
+  - 群主/管理员/插件主人明确要求“记住某事”时，AI 可直接调用 `save_memory` 正式写入长期记忆库（支持可选 `category` 分类），替代此前仅靠口头承诺而无写入工具的缺口；普通成员不挂载。
+- **全面补强防“嘴上假执行”幻觉护栏（`src/ai/agent/action-guard.ts`、`src/ai/engine.ts`、`src/ai/prompt.ts`）**：
+  - 新增 `isToolTraceSucceeded()`，将 `ok=true` 但业务返回 `{"ok":false}` 的工具调用判定为未成功执行；
+  - 扩展拦截范围至 `memory_save`（写入记忆库/小本本）、`memory_maintain`（整理/归纳/压缩）、`memory_read`（检索记忆库/历史记录）、`web`（联网搜索/读取网页）及群管/公告/互动口语变体，同时避免误伤“我记得”“没法写入记忆”等正常表述；
+  - 在 `send_message` 发送回调内增加防绕过拦截，防止模型通过 `send_message` 跳过主输出护栏发出未调工具的幻觉消息；
+  - 取消 `guardTools.length > 0` 限制：无对应工具/权限时直接诚实纠偏（不再假装已记下/已执行），有对应工具时触发补救工具轮 `action-guard-retry`。
+
 ## 2.0.1
 
 正式版（收口 `2.0.1-1 ~ 2.0.1-2`，refs #15）。
