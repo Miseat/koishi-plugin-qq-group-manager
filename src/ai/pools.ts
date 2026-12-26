@@ -74,6 +74,8 @@ export interface SelectOptions {
   relevant?: number;
   /** 最终上限 */
   max?: number;
+  /** 可选：短期新话题缓存槽只读匹配器（仅在未命中长期记忆旧池时生效） */
+  ephemeralMatcher?: (record: ChatRecord) => { id: string; name: string } | null;
 }
 
 export interface SelectedContext {
@@ -211,18 +213,23 @@ export function matchMemory(text: string, anchors: MemoryAnchor[]): AnchorMatch 
   return best;
 }
 
-/** 给一条消息打标签：时间、话题（记忆锚点）、语气、类型。 */
+/** 给一条消息打标签：时间、话题（记忆锚点优先，其次短期新话题槽）、语气、类型。 */
 export function tagRecord(
   record: ChatRecord,
   anchors: MemoryAnchor[],
   now: number,
+  ephemeralMatcher?: (record: ChatRecord) => { id: string; name: string } | null,
 ): { tag: MessageTag; pool: number } {
   const text = String(record.text || '');
   const tone = toneOf(text);
   const type = typeOf(record, tone);
   const parts = dayParts(Number(record.at) || now);
   const matched = matchMemory(text, anchors);
-  const topic = matched ? matched.anchor.category : '杂聊';
+  const ephemeral = !matched && typeof ephemeralMatcher === 'function'
+    ? ephemeralMatcher(record)
+    : null;
+  const topic = matched ? matched.anchor.category : (ephemeral ? ephemeral.name : '杂聊');
+  const topicId = matched ? `mem:${matched.anchor.index}` : (ephemeral ? ephemeral.id : 'misc');
   const pool = matched ? poolOfCategory(matched.anchor.category) : POOL_MISC;
   return {
     pool,
@@ -230,7 +237,7 @@ export function tagRecord(
       time: parts.time,
       band: bandOf(Number(record.at) || now, now),
       topic,
-      topicId: matched ? `mem:${matched.anchor.index}` : 'misc',
+      topicId,
       tone,
       toneLabel: TONE_LABEL[tone],
       type,
@@ -239,13 +246,18 @@ export function tagRecord(
 }
 
 /** 把整个上下文窗口分进四个池。 */
-export function buildPools(records: ChatRecord[], anchors: AnchorInput[], now = Date.now()): PoolSet {
+export function buildPools(
+  records: ChatRecord[],
+  anchors: AnchorInput[],
+  now = Date.now(),
+  ephemeralMatcher?: (record: ChatRecord) => { id: string; name: string } | null,
+): PoolSet {
   const pools: TaggedRecord[][] = Array.from({ length: POOL_COUNT }, () => []);
   const entries: TaggedRecord[] = [];
   const list = normalizeAnchors(anchors);
   for (const record of records || []) {
     if (!record) continue;
-    const { tag, pool } = tagRecord(record, list, now);
+    const { tag, pool } = tagRecord(record, list, now, ephemeralMatcher);
     const entry = { record, tag, pool };
     pools[pool].push(entry);
     entries.push(entry);
@@ -268,8 +280,10 @@ function scoreEntry(current: TaggedRecord, entry: TaggedRecord, order: number, t
     if (entry.pool === current.pool) score += 3;
     if (entry.tag.topicId === current.tag.topicId) score += 5;
     else if (entry.tag.topic === current.tag.topic) score += 2;
-  } else if (entry.pool === current.pool) {
-    score += 1;
+  } else {
+    if (entry.pool === current.pool) score += 1;
+    // 短期新话题槽（ephemeral:*）命中同槽同样加分聚合
+    if (entry.tag.topicId !== 'misc' && entry.tag.topicId === current.tag.topicId) score += 5;
   }
   if (entry.tag.tone === current.tag.tone && current.tag.tone !== 'neutral') score += 2;
   if (entry.tag.type === current.tag.type) score += 1;
@@ -300,10 +314,10 @@ export function selectContext(
   const max = Math.max(2, options.max ?? 16);
   const recentKeep = Math.max(1, Math.min(options.recentKeep ?? 6, max - 1));
   const relevant = Math.max(0, options.relevant ?? 8);
-  const poolSet = buildPools(records, anchors, now);
+  const poolSet = buildPools(records, anchors, now, options.ephemeralMatcher);
   const currentEntry = poolSet.entries.find((entry) => entry.record === current)
     || poolSet.entries[poolSet.entries.length - 1]
-    || { record: current, tag: tagRecord(current, normalizeAnchors(anchors), now).tag, pool: POOL_MISC };
+    || { record: current, tag: tagRecord(current, normalizeAnchors(anchors), now, options.ephemeralMatcher).tag, pool: POOL_MISC };
 
   const total = poolSet.entries.length;
   const currentIndex = poolSet.entries.findIndex((entry) => entry.record === current);

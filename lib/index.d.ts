@@ -13,6 +13,9 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     cmdVersion: Schema<string, string>;
     platformFilter: Schema<string[], string[]>;
     dryRun: Schema<boolean, boolean>;
+    enableJoinRequestReview: Schema<boolean, boolean>;
+    joinRequestReviewTtlMinutes: Schema<number, number>;
+    pendingJoinFileName: Schema<string, string>;
 }> | Schemastery.ObjectS<{
     bannedWords: Schema<string[], string[]>;
     bannedWordScoreThreshold: Schema<number, number>;
@@ -50,6 +53,7 @@ export declare const Config: Schema<Schemastery.ObjectS<{
         aiPseudoRandom: Schema<boolean, boolean>;
         aiPseudoRandomStep: Schema<number, number>;
         aiMinReplyIntervalSeconds: Schema<number, number>;
+        aiBurstEnabled: Schema<boolean, boolean>;
         aiCooldownNotice: Schema<boolean, boolean>;
         aiDailyGroupTokenLimit: Schema<number, number>;
     }>[], Schemastery.ObjectT<{
@@ -81,6 +85,7 @@ export declare const Config: Schema<Schemastery.ObjectS<{
         aiPseudoRandom: Schema<boolean, boolean>;
         aiPseudoRandomStep: Schema<number, number>;
         aiMinReplyIntervalSeconds: Schema<number, number>;
+        aiBurstEnabled: Schema<boolean, boolean>;
         aiCooldownNotice: Schema<boolean, boolean>;
         aiDailyGroupTokenLimit: Schema<number, number>;
     }>[]>;
@@ -139,14 +144,10 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     unauthorizedMuteWindowMinutes: Schema<number, number>;
     unauthorizedMutePunishMinMinutes: Schema<number, number>;
     unauthorizedMutePunishMaxMinutes: Schema<number, number>;
-}> | Schemastery.ObjectS<{
     enableRepeater: Schema<boolean, boolean>;
     repeaterThreshold: Schema<number, number>;
     repeaterCooldownSeconds: Schema<number, number>;
     repeaterEnableGetMsgRefetch: Schema<boolean, boolean>;
-    enableJoinRequestReview: Schema<boolean, boolean>;
-    joinRequestReviewTtlMinutes: Schema<number, number>;
-    pendingJoinFileName: Schema<string, string>;
 }> | Schemastery.ObjectS<{
     customCommands: Schema<Schemastery.ObjectS<{
         trigger: Schema<string, string>;
@@ -174,14 +175,6 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     aiBaseUrl: Schema<string, string>;
     aiModel: Schema<string, string>;
     aiAgentName: Schema<string, string>;
-    aiCooldownNotice: Schema<boolean, boolean>;
-    aiCooldownNoticeText: Schema<string, string>;
-    aiCooldownNoticeIntervalSeconds: Schema<number, number>;
-    aiIdleTopicMinutes: Schema<number, number>;
-    aiIdleTopicMinHour: Schema<number, number>;
-    aiIdleTopicMaxHour: Schema<number, number>;
-    aiIdleTopicCooldownMinutes: Schema<number, number>;
-    aiIdleTopicWebSearch: Schema<boolean, boolean>;
     aiSystemPrompt: Schema<string, string>;
     aiActivePersona: Schema<string, string>;
     aiPersonas: Schema<Schemastery.ObjectS<{
@@ -193,26 +186,56 @@ export declare const Config: Schema<Schemastery.ObjectS<{
         selfName: Schema<string, string>;
         prompt: Schema<string, string>;
     }>[]>;
+    aiTemperature: Schema<number, number>;
+    aiMaxOutputTokens: Schema<number, number>;
+    aiMaxReplyChars: Schema<number, number>;
+    aiQuoteReplyMode: Schema<"random" | "always" | "never", "random" | "always" | "never">;
+    aiQuoteReplyProbability: Schema<number, number>;
+    aiRequestTimeoutSeconds: Schema<number, number>;
+}> | Schemastery.ObjectS<{
     aiReplyMode: Schema<"threshold" | "random" | "hybrid", "threshold" | "random" | "hybrid">;
     aiMessageThreshold: Schema<number, number>;
     aiRandomReplyProbability: Schema<number, number>;
     aiPseudoRandom: Schema<boolean, boolean>;
     aiPseudoRandomStep: Schema<number, number>;
     aiMinReplyIntervalSeconds: Schema<number, number>;
+    aiEnableDirectMentionTrigger: Schema<boolean, boolean>;
+    aiEnableFollowupAfterMention: Schema<boolean, boolean>;
+    aiFollowupWindowSeconds: Schema<number, number>;
+    aiFollowupMaxTurns: Schema<number, number>;
+    aiCooldownNotice: Schema<boolean, boolean>;
+    aiCooldownNoticeText: Schema<string, string>;
+    aiCooldownNoticeIntervalSeconds: Schema<number, number>;
+}> | Schemastery.ObjectS<{
+    aiBurstEnabled: Schema<boolean, boolean>;
+    aiBurstInitialWaitMs: Schema<number, number>;
+    aiBurstMinWaitMs: Schema<number, number>;
+    aiBurstDecayFactor: Schema<number, number>;
+    aiBurstMaxTotalWaitMs: Schema<number, number>;
+    aiBurstMaxMessages: Schema<number, number>;
+    topicCacheSlotCount: Schema<number, number>;
+    topicCacheTtlMinutes: Schema<number, number>;
+    aiPreferSendMessageTool: Schema<boolean, boolean>;
+    aiIdleTopicMinutes: Schema<number, number>;
+    aiIdleTopicMinHour: Schema<number, number>;
+    aiIdleTopicMaxHour: Schema<number, number>;
+    aiIdleTopicCooldownMinutes: Schema<number, number>;
+    aiIdleTopicWebSearch: Schema<boolean, boolean>;
+}> | Schemastery.ObjectS<{
     aiContextWindow: Schema<number, number>;
     persistAiState: Schema<boolean, boolean>;
     aiContextMaxChars: Schema<number, number>;
     aiStyleMaxChars: Schema<number, number>;
-    aiTemperature: Schema<number, number>;
-    aiMaxOutputTokens: Schema<number, number>;
-    aiMaxReplyChars: Schema<number, number>;
-    aiQuoteReplyMode: Schema<"random" | "always" | "never", "random" | "always" | "never">;
-    aiQuoteReplyProbability: Schema<number, number>;
+    aiContextChunked: Schema<boolean, boolean>;
+    aiAgenticMemoryEnabled: Schema<boolean, boolean>;
+    aiDailyGroupTokenLimit: Schema<number, number>;
     aiReadForwardMessage: Schema<boolean, boolean>;
     aiForwardMaxNodes: Schema<number, number>;
     aiEnableImageRecognition: Schema<boolean, boolean>;
     aiImageMaxCount: Schema<number, number>;
     aiImageBudgetMs: Schema<number, number>;
+    aiDebugPrompt: Schema<boolean, boolean>;
+}> | Schemastery.ObjectS<{
     aiWebSearchEnabled: Schema<boolean, boolean>;
     aiWebSearchMode: Schema<"auto" | "always" | "off", "auto" | "always" | "off">;
     aiWebSearchMaxResults: Schema<number, number>;
@@ -224,15 +247,6 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     aiPageReadMaxChars: Schema<number, number>;
     aiPageReadTimeoutMs: Schema<number, number>;
     aiGitHubToken: Schema<string, string>;
-    aiRequestTimeoutSeconds: Schema<number, number>;
-    aiDebugPrompt: Schema<boolean, boolean>;
-    aiEnableDirectMentionTrigger: Schema<boolean, boolean>;
-    aiEnableFollowupAfterMention: Schema<boolean, boolean>;
-    aiFollowupWindowSeconds: Schema<number, number>;
-    aiFollowupMaxTurns: Schema<number, number>;
-    aiAgenticMemoryEnabled: Schema<boolean, boolean>;
-    aiContextChunked: Schema<boolean, boolean>;
-    aiDailyGroupTokenLimit: Schema<number, number>;
 }> | Schemastery.ObjectS<{
     allowedUserIds: Schema<string[], string[]>;
     allowGroupOwner: Schema<boolean, boolean>;
@@ -255,6 +269,9 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     cmdVersion: string;
     platformFilter: string[];
     dryRun: boolean;
+    enableJoinRequestReview: boolean;
+    joinRequestReviewTtlMinutes: number;
+    pendingJoinFileName: string;
 } & import("koishi").Dict & {
     bannedWords: string[];
     bannedWordScoreThreshold: number;
@@ -292,6 +309,7 @@ export declare const Config: Schema<Schemastery.ObjectS<{
         aiPseudoRandom: Schema<boolean, boolean>;
         aiPseudoRandomStep: Schema<number, number>;
         aiMinReplyIntervalSeconds: Schema<number, number>;
+        aiBurstEnabled: Schema<boolean, boolean>;
         aiCooldownNotice: Schema<boolean, boolean>;
         aiDailyGroupTokenLimit: Schema<number, number>;
     }>[];
@@ -350,14 +368,10 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     unauthorizedMuteWindowMinutes: number;
     unauthorizedMutePunishMinMinutes: number;
     unauthorizedMutePunishMaxMinutes: number;
-} & {
     enableRepeater: boolean;
     repeaterThreshold: number;
     repeaterCooldownSeconds: number;
     repeaterEnableGetMsgRefetch: boolean;
-    enableJoinRequestReview: boolean;
-    joinRequestReviewTtlMinutes: number;
-    pendingJoinFileName: string;
 } & {
     customCommands: Schemastery.ObjectT<{
         trigger: Schema<string, string>;
@@ -376,14 +390,6 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     aiBaseUrl: string;
     aiModel: string;
     aiAgentName: string;
-    aiCooldownNotice: boolean;
-    aiCooldownNoticeText: string;
-    aiCooldownNoticeIntervalSeconds: number;
-    aiIdleTopicMinutes: number;
-    aiIdleTopicMinHour: number;
-    aiIdleTopicMaxHour: number;
-    aiIdleTopicCooldownMinutes: number;
-    aiIdleTopicWebSearch: boolean;
     aiSystemPrompt: string;
     aiActivePersona: string;
     aiPersonas: Schemastery.ObjectT<{
@@ -391,26 +397,56 @@ export declare const Config: Schema<Schemastery.ObjectS<{
         selfName: Schema<string, string>;
         prompt: Schema<string, string>;
     }>[];
+    aiTemperature: number;
+    aiMaxOutputTokens: number;
+    aiMaxReplyChars: number;
+    aiQuoteReplyMode: "random" | "always" | "never";
+    aiQuoteReplyProbability: number;
+    aiRequestTimeoutSeconds: number;
+} & {
     aiReplyMode: "threshold" | "random" | "hybrid";
     aiMessageThreshold: number;
     aiRandomReplyProbability: number;
     aiPseudoRandom: boolean;
     aiPseudoRandomStep: number;
     aiMinReplyIntervalSeconds: number;
+    aiEnableDirectMentionTrigger: boolean;
+    aiEnableFollowupAfterMention: boolean;
+    aiFollowupWindowSeconds: number;
+    aiFollowupMaxTurns: number;
+    aiCooldownNotice: boolean;
+    aiCooldownNoticeText: string;
+    aiCooldownNoticeIntervalSeconds: number;
+} & {
+    aiBurstEnabled: boolean;
+    aiBurstInitialWaitMs: number;
+    aiBurstMinWaitMs: number;
+    aiBurstDecayFactor: number;
+    aiBurstMaxTotalWaitMs: number;
+    aiBurstMaxMessages: number;
+    topicCacheSlotCount: number;
+    topicCacheTtlMinutes: number;
+    aiPreferSendMessageTool: boolean;
+    aiIdleTopicMinutes: number;
+    aiIdleTopicMinHour: number;
+    aiIdleTopicMaxHour: number;
+    aiIdleTopicCooldownMinutes: number;
+    aiIdleTopicWebSearch: boolean;
+} & {
     aiContextWindow: number;
     persistAiState: boolean;
     aiContextMaxChars: number;
     aiStyleMaxChars: number;
-    aiTemperature: number;
-    aiMaxOutputTokens: number;
-    aiMaxReplyChars: number;
-    aiQuoteReplyMode: "random" | "always" | "never";
-    aiQuoteReplyProbability: number;
+    aiContextChunked: boolean;
+    aiAgenticMemoryEnabled: boolean;
+    aiDailyGroupTokenLimit: number;
     aiReadForwardMessage: boolean;
     aiForwardMaxNodes: number;
     aiEnableImageRecognition: boolean;
     aiImageMaxCount: number;
     aiImageBudgetMs: number;
+    aiDebugPrompt: boolean;
+} & {
     aiWebSearchEnabled: boolean;
     aiWebSearchMode: "auto" | "always" | "off";
     aiWebSearchMaxResults: number;
@@ -422,15 +458,6 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     aiPageReadMaxChars: number;
     aiPageReadTimeoutMs: number;
     aiGitHubToken: string;
-    aiRequestTimeoutSeconds: number;
-    aiDebugPrompt: boolean;
-    aiEnableDirectMentionTrigger: boolean;
-    aiEnableFollowupAfterMention: boolean;
-    aiFollowupWindowSeconds: number;
-    aiFollowupMaxTurns: number;
-    aiAgenticMemoryEnabled: boolean;
-    aiContextChunked: boolean;
-    aiDailyGroupTokenLimit: number;
 } & {
     allowedUserIds: string[];
     allowGroupOwner: boolean;

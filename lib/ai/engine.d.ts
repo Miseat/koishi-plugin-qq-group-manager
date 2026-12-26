@@ -13,6 +13,8 @@
  */
 import { AiState, ChatRecord } from './state';
 import { ChatProvider } from './provider';
+import { EphemeralTopicCache } from './topic-cache';
+import { BurstCoordinator } from './burst';
 import { RenderedImage, RenderedQuote } from '../core/text';
 import { AiHookRegistry } from './hooks';
 import { runToolLoop } from './tools/loop';
@@ -93,6 +95,12 @@ export declare class AiEngine {
     readonly budgetGuard: GroupBudgetGuard;
     /** 对话反思限流器（每群每小时最多 6 次） */
     private readonly dialogueReflectionLimiter;
+    /** 短期新话题缓存池（与长期记忆严格单向隔离） */
+    readonly topicCache: EphemeralTopicCache;
+    /** 主动发言前置多句攒批与平滑衰减内置 CD 协调器 */
+    readonly burstCoordinator: BurstCoordinator;
+    /** 按群内存缓存最近加载的长期记忆锚点（仅用于 record() 同步判定是否命中旧池，不反写新话题槽） */
+    private memoryAnchorsCache;
     constructor(host: AiHost, deps?: AiDeps);
     /** 持久化文件路径（Koishi 数据目录下） */
     private stateFilePath;
@@ -227,6 +235,7 @@ export declare class AiEngine {
      */
     private sendCooldownNotice;
     handle(session: any): Promise<void>;
+    private executeReply;
     /** 清洗外部文本，移除控制符与换行，防止跨轮工作记忆带入提示词注入 */
     private sanitizeThreadField;
     /** 从外部不可信工具（web_search / read_webpage）中仅提取结构化字段（query / title / url），绝不直接截取网页正文 */

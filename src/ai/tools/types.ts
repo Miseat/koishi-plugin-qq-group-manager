@@ -20,6 +20,8 @@ export interface ToolDefinition<TArgs = Record<string, any>> {
   parameters: Record<string, any>;
   /** 单个工具执行的默认超时时间（毫秒） */
   timeoutMs?: number;
+  /** 是否为终结型工具：单轮仅调用终结型工具且全部成功时直接结束循环，不再额外请求 LLM */
+  terminal?: boolean;
   execute(args: TArgs, ctx: ToolExecutionContext): Promise<string>;
 }
 
@@ -75,6 +77,8 @@ export interface ToolLoopResult {
   degradedFromTools?: boolean;
   degradedToText?: boolean;
   timedOut?: boolean;
+  /** 是否由终结型工具（如纯 send_message 轮次）提前收口 */
+  terminatedByTool?: boolean;
 }
 
 export type ToolChatCaller = (request: ChatRequest) => Promise<ChatResult>;

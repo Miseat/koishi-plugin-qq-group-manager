@@ -464,6 +464,8 @@ export interface SendMessageToolOptions {
   maxCalls?: number;
   /** 连发时第 2 条起的最小间隔（毫秒，默认 900；测试可传 0） */
   pauseMs?: number;
+  /** 是否作为主发言路径（开启后标记为 terminal 终结型工具，纯 send_message 轮次 0 额外往返） */
+  preferToolMode?: boolean;
   /** 实际发送回调（负责过滤、写上下文并调用 host.sendReply） */
   deliver: (payload: {
     text: string;
@@ -485,11 +487,15 @@ export interface SendMessageToolHandle {
 export function createSendMessageTool(opts: SendMessageToolOptions): SendMessageToolHandle {
   const maxCalls = Math.max(1, Math.min(5, Number(opts.maxCalls ?? 3)));
   const pauseMs = Math.max(0, Number(opts.pauseMs ?? 900));
+  const preferToolMode = opts.preferToolMode === true;
   const sentTexts: string[] = [];
 
   const tool: ToolDefinition = {
     name: 'send_message',
-    description: `立即向当前群发送一条消息（支持结构化艾特群友与指定引用）。适合需要真正 @ 某人、一句话没说完想换个角度再补充一句、或同时回复不同人的场景；单轮最多调用 ${maxCalls} 次。日常普通一句回复直接输出正文即可，不必每次都调本工具；若本轮已通过本工具把想说的话发完，最后直接输出 <pass/> 结束，避免重复发言。`,
+    description: preferToolMode
+      ? `向当前群发送消息的主工具。针对整段聊天自然插话时不要传 reply_to_message_id（直接发文字）；仅在多话题穿插需要指明对象时传 reply_to_message_id；想拆成 2~3 句自然对聊或同时回应不同群友时，可在同一轮连续调用多次（单轮最多 ${maxCalls} 次）。调用成功后本轮即完成发言，无需额外回复正文。`
+      : `立即向当前群发送一条消息（支持结构化艾特群友与指定引用）。适合需要真正 @ 某人、一句话没说完想换个角度再补充一句、或同时回复不同人的场景；单轮最多调用 ${maxCalls} 次。日常普通一句回复直接输出正文即可，不必每次都调本工具；若本轮已通过本工具把想说的话发完，最后直接输出 <pass/> 结束，避免重复发言。`,
+    terminal: preferToolMode ? true : undefined,
     parameters: {
       type: 'object',
       properties: {

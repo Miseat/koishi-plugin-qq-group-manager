@@ -38,6 +38,15 @@ export interface PromptInput {
   funToolsEnabled?: boolean;
   /** 是否启用发消息工具（send_message，支持多视角补充与结构化 @） */
   sendMessageEnabled?: boolean;
+  /** 是否优先将 send_message 作为主发言路径（主动攒批场景） */
+  preferSendMessageTool?: boolean;
+  /** 攒批语境摘要（仅主动攒批触发时传入） */
+  burstContext?: {
+    count: number;
+    waitMs: number;
+    lockedUserName?: string;
+    topicName?: string;
+  };
   /** 当前发言人具备管理员/群主/主人权限时，启用对话群管工具 */
   adminToolsEnabled?: boolean;
   /** 是否允许在回复中使用 <at all/>（仅管理员对话允许） */
@@ -253,12 +262,23 @@ function buildUserPromptParts(input: PromptInput): UserPromptParts {
 
   const { dynamicParts } = splitStyleSections(input.styleSections);
   const threadNotes = (input.threadNotes || []).map((s) => String(s || '').trim()).filter(Boolean);
-  if (input.groupId || input.topicLine || input.toneHint || dynamicParts.length) {
+  if (input.groupId || input.topicLine || input.toneHint || input.burstContext || dynamicParts.length) {
     lines.push('');
     lines.push('【当前语境】（轻量启发式参考，非硬指令；以你通读【最近消息】后的真实语境判断为准，不要照抄）');
     if (input.groupId) lines.push(`- 当前群号：${input.groupId}`);
     if (input.topicLine) lines.push(`- ${input.topicLine}`);
     if (input.toneHint) lines.push(`- ${input.toneHint}`);
+    if (input.burstContext) {
+      const waitSec = Math.max(1, Math.round((Number(input.burstContext.waitMs) || 0) / 1000));
+      const who = input.burstContext.lockedUserName ? `（主要发言人：${input.burstContext.lockedUserName}）` : '';
+      const topic = input.burstContext.topicName && input.burstContext.topicName !== '杂聊'
+        ? `，当前话题：${input.burstContext.topicName}`
+        : '';
+      const tail = input.burstContext.count > 0
+        ? `收齐了后续 ${input.burstContext.count} 条连续消息`
+        : '确认暂无后续新消息';
+      lines.push(`- 攒批语境：刚等待了约 ${waitSec} 秒并${tail}${who}${topic}；请通读整段连续发言后自然接话，不必机械针对最后一句。`);
+    }
     for (const dyn of dynamicParts) lines.push(dyn);
   }
   if (threadNotes.length) {
@@ -292,11 +312,19 @@ function buildUserPromptParts(input: PromptInput): UserPromptParts {
   }
 
   lines.push('');
-  lines.push(
-    input.allowPass
-      ? `现在只输出回复正文；如果当前消息不需要你接话（别人在互相聊、已经有人回答、纯刷屏、和你无关），只输出 ${PASS_TOKEN}，不要输出任何其它内容。要指定回复对象时用 <reply to="#索引">正文</reply>。`
-      : '当前消息点名了你，必须回应，不要输出 <pass/>；现在只输出一条回复正文。要指定回复对象时用 <reply to="#索引">正文</reply>。',
-  );
+  if (input.preferSendMessageTool) {
+    lines.push(
+      input.allowPass
+        ? `请优先调用 send_message 工具发言（针对整段话插话时省略 reply_to_message_id 直接发文字；只有多话题穿插需要明确指代某一条时才填 reply_to_message_id；可同轮连续调用 1~3 次自然拆句对聊）。如果当前消息不需要你接话，不要调用 send_message，只输出 ${PASS_TOKEN}。`
+        : '当前消息点名了你，必须回应；可调用 send_message 或直接输出回复正文，不要输出 <pass/>。',
+    );
+  } else {
+    lines.push(
+      input.allowPass
+        ? `现在只输出回复正文；如果当前消息不需要你接话（别人在互相聊、已经有人回答、纯刷屏、和你无关），只输出 ${PASS_TOKEN}，不要输出任何其它内容。要指定回复对象时用 <reply to="#索引">正文</reply>。`
+        : '当前消息点名了你，必须回应，不要输出 <pass/>；现在只输出一条回复正文。要指定回复对象时用 <reply to="#索引">正文</reply>。',
+    );
+  }
   return { user: lines.join('\n'), indexMap };
 }
 

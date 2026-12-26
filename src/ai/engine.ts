@@ -34,7 +34,9 @@ import { buildReplyPrompt, buildSystemPrompt, buildUserPrompt, renderRecordLine 
 import { ChatProvider } from './provider';
 import { pickImages, resolveImages } from './vision';
 import { selectMemoryBlocks, splitMemoryBlocks, tokenizeForMatch } from './memory';
-import { selectContext, type MemoryAnchor } from './pools';
+import { matchMemory, selectContext, type MemoryAnchor } from './pools';
+import { EphemeralTopicCache, selectBurstTarget } from './topic-cache';
+import { BurstCoordinator, type BurstFlushPayload } from './burst';
 import { NameResolver, MemberIdentity } from '../core/names';
 import { parseCardPayload, renderMessage, RenderedImage, RenderedQuote, truncate } from '../core/text';
 import { findGroupRule } from '../core/group-rule';
@@ -235,6 +237,12 @@ export class AiEngine {
   readonly budgetGuard = new GroupBudgetGuard();
   /** 对话反思限流器（每群每小时最多 6 次） */
   private readonly dialogueReflectionLimiter = new ReflectionRateLimiter(6);
+  /** 短期新话题缓存池（与长期记忆严格单向隔离） */
+  readonly topicCache = new EphemeralTopicCache();
+  /** 主动发言前置多句攒批与平滑衰减内置 CD 协调器 */
+  readonly burstCoordinator: BurstCoordinator;
+  /** 按群内存缓存最近加载的长期记忆锚点（仅用于 record() 同步判定是否命中旧池，不反写新话题槽） */
+  private memoryAnchorsCache = new Map<string, { at: number; blocks: MemoryAnchor[] }>();
 
   constructor(host: AiHost, deps: AiDeps = {}) {
     this.host = host;
@@ -253,6 +261,7 @@ export class AiEngine {
     this.rng = deps.rng ?? Math.random;
     this.now = deps.now ?? Date.now;
     this.fetchImpl = deps.fetchImpl ?? globalThis.fetch;
+    this.burstCoordinator = new BurstCoordinator({ now: this.now });
 
     // 只有配置明确为 true 才持久化。生产环境 Schema 默认就是 true；
     // 测试里用裸对象构造引擎时不会误写/误读仓库目录下的状态文件。
@@ -630,6 +639,19 @@ export class AiEngine {
     };
 
     this.persistMessageAndTopic(session, record);
+    // 两层话题池写入：命中长期记忆旧池的绝不进入短期新话题缓存槽
+    if (this.config.aiBurstEnabled || this.setting(session, 'aiBurstEnabled')) {
+      const cached = this.memoryAnchorsCache.get(key);
+      const matchedOld = !!(cached && cached.blocks.length && matchMemory(record.text, cached.blocks));
+      const slotCount = Math.max(1, Math.min(8, Number(this.config.topicCacheSlotCount ?? 4)));
+      const ttlMs = Math.max(5, Math.min(180, Number(this.config.topicCacheTtlMinutes ?? 25))) * 60_000;
+      const ingested = this.topicCache.ingest(key, record, this.now(), {
+        matchedMemory: matchedOld,
+        maxSlots: slotCount,
+        ttlMs,
+      });
+      if (ingested.slotId && !record.topicId) record.topicId = ingested.slotId;
+    }
     const useChunked = this.config.aiContextChunked !== false;
     const evicted = useChunked
       ? state.pushChunked(record, {
@@ -845,6 +867,9 @@ export class AiEngine {
     this.learnDaily.clear();
     this.searchCache.clear();
     this.searchRate.clear();
+    this.burstCoordinator.dispose();
+    this.topicCache.clear();
+    this.memoryAnchorsCache.clear();
   }
 
   private async learnAndReport(
@@ -860,7 +885,21 @@ export class AiEngine {
     this.schedulePersist();
 
     const scope = { kind, id: scopeId } as any;
-    const saved = await this.summarizeRecords(records, kind, scope, reason);
+    let targetRecords = records;
+    // 单向反哺记忆：群聊优先只读读取达到热度的新话题缓存簇（绝不反写缓存槽）
+    if (kind === 'group') {
+      const gKey = this.groupKey(session) || `onebot:${scopeId}`;
+      const ttlMs = Math.max(5, Math.min(180, Number(cfg.topicCacheTtlMinutes ?? 25))) * 60_000;
+      const clusters = this.topicCache.exportReadyClusters(gKey, this.now(), { minMessages: 3, ttlMs });
+      if (clusters.length) {
+        const clustered = clusters.flatMap((c) => c.records);
+        if (clustered.length) targetRecords = clustered;
+      }
+    }
+    let saved = await this.summarizeRecords(targetRecords, kind, scope, reason);
+    if ((!saved || !saved.text) && targetRecords !== records) {
+      saved = await this.summarizeRecords(records, kind, scope, reason);
+    }
     if (!saved || !saved.text) return;
 
     if (cfg.memoryLearnPushBack === false) return;
@@ -1380,7 +1419,13 @@ export class AiEngine {
         index: item.index,
       };
     }).filter((item) => item.text);
-    if (!blocks.length) return { memories: [], blocks: [] };
+    if (!blocks.length) {
+      const gKey = this.groupKey(session);
+      if (gKey) this.memoryAnchorsCache.set(gKey, { at: this.now(), blocks: [] });
+      return { memories: [], blocks: [] };
+    }
+    const gKey = this.groupKey(session);
+    if (gKey) this.memoryAnchorsCache.set(gKey, { at: this.now(), blocks });
     if (this.config.aiAgenticMemoryEnabled !== false) {
       const thin = selectThinBaselineMemories(rawBlocks, { maxItems: 3, maxTotalChars: 220 });
       return { memories: thin, blocks };
@@ -1455,6 +1500,42 @@ export class AiEngine {
     });
 
     const mention = this.isMention(session, record);
+    const ttlMs = Math.max(5, Math.min(180, Number(this.config.topicCacheTtlMinutes ?? 25))) * 60_000;
+    const resolveTopicId = (rec: ChatRecord): string => {
+      const cachedAnchors = this.memoryAnchorsCache.get(key)?.blocks || [];
+      const memMatch = cachedAnchors.length ? matchMemory(rec.text, cachedAnchors) : null;
+      if (memMatch) return `mem:${memMatch.anchor.index}`;
+      const eph = this.topicCache.matchSlot(key, rec, this.now(), ttlMs);
+      return eph ? eph.id : 'misc';
+    };
+
+    // 收到 @机器人 时，若当前群存在主动攒批等待，立即取消并合并，由 @ 快回路径直接接管
+    if (mention && this.burstCoordinator.has(key)) {
+      const cancelled = this.burstCoordinator.cancel(key, 'mention-override');
+      this.log('ai-burst', {
+        event: 'cancel',
+        reason: 'mention-override',
+        burstCount: cancelled.burstMessages,
+        waitedMs: cancelled.waitedMs,
+      }, session);
+    }
+
+    // 主动攒批等待中：非 @ 消息走目标锁定续期判定，不重复触发 decideTrigger
+    if (!mention && this.burstCoordinator.has(key)) {
+      const res = this.burstCoordinator.onIncoming(key, {
+        record,
+        session,
+        recordTopicId: resolveTopicId(record),
+      });
+      this.log('ai-burst', {
+        event: res.action,
+        reason: res.action === 'none' ? undefined : res.reason,
+        nextWaitMs: res.action === 'extended' ? res.nextWaitMs : undefined,
+        burstCount: res.action === 'extended' || res.action === 'flushed' ? res.burstMessages : undefined,
+      }, session);
+      return;
+    }
+
     const followupState = mention ? null : this.getFollowup(state, record, session);
     // 语义判断交给模型：窗口内同用户的普通消息直接进入生成，由模型决定接不接
     const followup = !!followupState;
@@ -1500,6 +1581,99 @@ export class AiEngine {
       return;
     }
 
+    const burstEnabled = Boolean(this.setting(session, 'aiBurstEnabled'));
+    if (burstEnabled && !mention && !followup) {
+      const eph = this.topicCache.matchSlot(key, record, this.now(), ttlMs);
+      const cachedAnchors = this.memoryAnchorsCache.get(key)?.blocks || [];
+      const memMatch = cachedAnchors.length ? matchMemory(record.text, cachedAnchors) : null;
+      const topicId = memMatch ? `mem:${memMatch.anchor.index}` : (eph ? eph.id : 'misc');
+      const topicName = memMatch ? memMatch.anchor.category : (eph ? eph.name : '杂聊');
+      const target = selectBurstTarget({
+        records: state.records,
+        triggerRecord: record,
+        topicId,
+        topicName,
+        tagTopicOf: resolveTopicId,
+        now: this.now(),
+      });
+      const started = this.burstCoordinator.start(
+        {
+          groupKey: key,
+          session,
+          record,
+          decision,
+          traceId,
+          lockedUserId: target.lockedUserId,
+          lockedUserName: target.lockedUserName,
+          topicId: target.topicId,
+          topicName: target.topicName,
+          anchorTexts: target.anchorTexts,
+        },
+        {
+          initialWaitMs: Number(this.config.aiBurstInitialWaitMs ?? 5000),
+          minWaitMs: Number(this.config.aiBurstMinWaitMs ?? 2000),
+          decayFactor: Number(this.config.aiBurstDecayFactor ?? 0.7),
+          maxTotalWaitMs: Number(this.config.aiBurstMaxTotalWaitMs ?? 12000),
+          maxBurstMessages: Number(this.config.aiBurstMaxMessages ?? 5),
+        },
+        (payload) => {
+          if (state.inFlight) {
+            this.log('ai-burst', { event: 'skip-inflight', burstCount: payload.burstCount }, payload.session);
+            return;
+          }
+          this.log('ai-burst', {
+            event: 'flush',
+            reason: payload.flushReason,
+            burstCount: payload.burstCount,
+            waitMs: payload.totalWaitMs,
+            lockedUser: payload.lockedUserId,
+            topic: payload.topicName,
+          }, payload.session);
+          void this.executeReply(payload.session, payload.record, state, {
+            decision: payload.decision,
+            mention: false,
+            followup: false,
+            traceId: payload.traceId,
+            fromBurst: true,
+            burstPayload: payload,
+          });
+        },
+      );
+      this.log('ai-burst', {
+        event: 'start',
+        initialWaitMs: started.initialWaitMs,
+        maxTotalWaitMs: started.maxTotalWaitMs,
+        lockedUser: target.lockedUserId,
+        topic: target.topicName,
+      }, session);
+      return;
+    }
+
+    await this.executeReply(session, record, state, {
+      decision,
+      mention,
+      followup,
+      traceId,
+      fromBurst: false,
+    });
+  }
+
+  private async executeReply(
+    session: any,
+    record: ChatRecord,
+    state: GroupState,
+    execCtx: {
+      decision: any;
+      mention: boolean;
+      followup: boolean;
+      traceId: string;
+      fromBurst: boolean;
+      burstPayload?: BurstFlushPayload;
+    },
+  ): Promise<void> {
+    const key = this.groupKey(session);
+    const { decision, mention, followup, traceId, fromBurst, burstPayload } = execCtx;
+    const ttlMs = Math.max(5, Math.min(180, Number(this.config.topicCacheTtlMinutes ?? 25))) * 60_000;
     state.inFlight = true;
     state.lastAttemptAt = this.now();
     const startedAt = this.now();
@@ -1515,6 +1689,7 @@ export class AiEngine {
           recentKeep: 6,
           relevant: 8,
           max: this.contextWindow,
+          ephemeralMatcher: (r) => this.topicCache.matchSlot(key, r, this.now(), ttlMs),
         })
         : null;
       const promptRecords = (!useChunkedPrefix && pools) ? pools.records : contextRecords;
@@ -1655,11 +1830,13 @@ export class AiEngine {
       };
 
       const executedTraces: ToolTraceEntry[] = [];
-      const sendMessageEnabled = !budget.degraded && (commonTools.length > 0 || adminTools.length > 0);
+      const preferSendMessageTool = Boolean(fromBurst && this.setting(session, 'aiPreferSendMessageTool') !== false);
+      const sendMessageEnabled = !budget.degraded && (preferSendMessageTool || commonTools.length > 0 || adminTools.length > 0);
       const sendMessageHandle = sendMessageEnabled
         ? createSendMessageTool({
           allowAtAll: isAdmin,
           maxCalls: 3,
+          preferToolMode: preferSendMessageTool,
           deliver: async ({ text: msgText, quoteId: msgQuoteId, allowAtAll: msgAllowAtAll }) => {
             const cleanedPart = cleanReply(msgText, this.selfName);
             if (!cleanedPart) return { ok: false, error: '正文为空' };
@@ -1677,11 +1854,27 @@ export class AiEngine {
             if (!finalPart) return { ok: false, error: '裁剪后正文为空' };
             const partId = `self-${this.now()}-${Math.random().toString(36).slice(2, 6)}`;
             this.recordSelf(session, finalPart, partId);
+            const sendStartedAt = this.now();
             try {
               const sendOpts = (msgQuoteId || msgAllowAtAll)
                 ? { ...(msgQuoteId ? { quoteId: msgQuoteId } : {}), ...(msgAllowAtAll ? { allowAtAll: true } : {}) }
                 : undefined;
               await this.host.sendReply(session, finalPart, sendOpts);
+              const sentAt = this.now();
+              this.emit('ai.reply.sent', {
+                traceId,
+                groupId: String(session.guildId),
+                ok: true,
+                replyTo: msgQuoteId || '',
+                replyTarget: msgQuoteId ? 'explicit' : 'direct',
+                sendMs: sentAt - sendStartedAt,
+                e2eMs: sentAt - startedAt,
+                humanDelayMs: 0,
+                viaTool: true,
+                burstWaitMs: burstPayload?.totalWaitMs,
+                burstCount: burstPayload?.burstCount,
+                at: sentAt,
+              });
               return { ok: true, sentText: finalPart };
             } catch (err: any) {
               this.removeSelfRecord(session, partId);
@@ -1709,6 +1902,15 @@ export class AiEngine {
         readToolsEnabled: !budget.degraded && readToolsEnabled,
         funToolsEnabled: !budget.degraded && funToolsEnabled,
         sendMessageEnabled,
+        preferSendMessageTool,
+        burstContext: burstPayload
+          ? {
+            count: burstPayload.burstCount,
+            waitMs: burstPayload.totalWaitMs,
+            lockedUserName: burstPayload.lockedUserName,
+            topicName: burstPayload.topicName,
+          }
+          : undefined,
         adminToolsEnabled: !budget.degraded && adminTools.length > 0,
         allowAtAll: isAdmin,
         agenticMemoryEnabled,
@@ -1895,20 +2097,31 @@ export class AiEngine {
         }
       }
       const sentViaTool = sendMessageHandle ? sendMessageHandle.getSentTexts() : [];
+      const finishToolSent = async (): Promise<void> => {
+        const lastSent = sentViaTool[sentViaTool.length - 1];
+        this.resetActiveCounter(state, mention, followup);
+        this.recordWorkingThread(state, record, lastSent, Array.isArray(finalResult?.traces) ? finalResult.traces : []);
+        this.schedulePersist();
+        this.log('ai-reply', {
+          ok: true,
+          trigger: decision.reason,
+          viaTool: true,
+          toolSentCount: sentViaTool.length,
+          terminatedByTool: Boolean(finalResult?.terminatedByTool),
+          burstWaitMs: burstPayload?.totalWaitMs,
+          burstCount: burstPayload?.burstCount,
+          humanDelayMs: 0,
+          latencyMs: this.now() - startedAt,
+          tokens: usageText(finalResult.usage),
+          preview: truncate(lastSent, 60),
+        }, session);
+        await this.hooks.runAfterReply({ ...hookCtx, text: lastSent });
+      };
+      if (sentViaTool.length > 0 && (preferSendMessageTool || !raw || PASS_RE.test(raw))) {
+        await finishToolSent();
+        return;
+      }
       if (!raw || PASS_RE.test(raw)) {
-        if (sentViaTool.length > 0) {
-          this.resetActiveCounter(state, mention, followup);
-          this.log('ai-reply', {
-            ok: true,
-            trigger: decision.reason,
-            viaTool: true,
-            toolSentCount: sentViaTool.length,
-            latencyMs: this.now() - startedAt,
-            tokens: usageText(finalResult.usage),
-            preview: truncate(sentViaTool[sentViaTool.length - 1], 60),
-          }, session);
-          return;
-        }
         if (followup) state.followup = null;
         state.lastPass = { userId: String(record.userId || ''), text: String(record.text || '').slice(0, 120), at: this.now() };
         this.resetActiveCounter(state, mention, followup);
@@ -1924,16 +2137,7 @@ export class AiEngine {
       const parsed = parseReplyTarget(raw);
       if (!parsed.text || PASS_RE.test(parsed.text)) {
         if (sentViaTool.length > 0) {
-          this.resetActiveCounter(state, mention, followup);
-          this.log('ai-reply', {
-            ok: true,
-            trigger: decision.reason,
-            viaTool: true,
-            toolSentCount: sentViaTool.length,
-            latencyMs: this.now() - startedAt,
-            tokens: usageText(finalResult.usage),
-            preview: truncate(sentViaTool[sentViaTool.length - 1], 60),
-          }, session);
+          await finishToolSent();
           return;
         }
         if (followup) state.followup = null;
@@ -2041,11 +2245,16 @@ export class AiEngine {
         }
         : undefined;
       const quoteId = targetExplicit && targetRecord.id ? String(targetRecord.id) : '';
-      // 拟人延迟（黑盒）：从收到消息算起，总回复时长落在 2–6 秒；
-      // 模型/渲染已经用掉的时间会抵扣，不额外叠加，避免慢模型更慢。
-      const humanTargetMs = AI_HUMAN_DELAY_MIN_MS
-        + Math.round(Math.random() * (AI_HUMAN_DELAY_MAX_MS - AI_HUMAN_DELAY_MIN_MS));
-      const humanDelayMs = Math.max(0, humanTargetMs - (this.now() - startedAt));
+      // 拟人延迟（黑盒）：攒批触发已完成前置等待，不再叠加旧版 2–6 秒拟人延迟；
+      // 非攒批路径从收到消息算起，总回复时长落在 2–6 秒（已耗费的模型/渲染时间会抵扣）。
+      const humanDelayMs = fromBurst
+        ? 0
+        : Math.max(
+          0,
+          AI_HUMAN_DELAY_MIN_MS
+            + Math.round(Math.random() * (AI_HUMAN_DELAY_MAX_MS - AI_HUMAN_DELAY_MIN_MS))
+            - (this.now() - startedAt),
+        );
       if (humanDelayMs > 0) {
         await new Promise((resolve) => setTimeout(resolve, humanDelayMs));
       }
