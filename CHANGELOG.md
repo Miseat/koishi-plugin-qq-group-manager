@@ -2,6 +2,21 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 2.1.1-2（实验预发布）
+
+> 实验分支 `exp/v2.1.1` 第二次服务器验收版本（refs #21、#19），未发布 npm、未合并 `master`；可按 tag `v2.1.1-2` 回滚。
+
+### 修复与优化（refs #21）
+- **彻底拦截显式引用纯表情包/噪音并自动回溯实质句（`src/ai/reply-target.ts`）**：
+  - 区分真实照片（`sticker !== true`）与 QQ 表情包/贴纸（`sticker: true`），修复此前带图 URL 的表情包未被识别为噪音的 Bug；
+  - 即使模型显式输出 `<reply to>` 或 `reply_to_message_id` 指向纯表情包/噪音（且回复未点评表情包本身），也会拦截并自动回溯同人或近窗相关性最高的实质消息（`smart-explicit-rerouted`），找不到则不挂引用。
+- **看图回答精准引原图 & 中文单实词短句打分补强（`src/ai/engine.ts`、`src/ai/reply-target.ts`）**：
+  - 引擎新增 `collectImagesWithSources()`，透传本轮实际送入视觉模型的真图片消息 ID（排除 `sticker`），看图点评时精准引用原图（`smart-vision-photo`）；
+  - 为被虚词/连词包夹的中文单核心实词实质回复补充共享二元组权重，避免如“智齿长得不好还是要拔牙 → 拔牙这事躲不过…”被低字面重合误杀。
+- **统一引用与 `send_message` 提示词引导消除冲突（`src/ai/prompt.ts`、`src/ai/tools/qq-actions.ts`）**：
+  - 移除「默认只回应【当前消息】」旧诱导，明确禁止引用末尾纯 `[表情]`/水句；
+  - `preferSendMessageTool === true` 时统一 `system` 与 `user` 提示词为优先调用 `send_message` 主工具发言，解决此前左右互搏导致几乎不调工具的问题。
+
 ## 2.1.1-1（实验预发布）
 
 > 实验分支 `exp/v2.1.1` 第一次服务器验收版本（refs #19、#20），由原误开 `exp/v2.2.0`（`2.2.0-1` / `2.2.0-2`）合并回正；未发布 npm、未合并 `master`，可按 tag `v2.1.1-1` 回滚。

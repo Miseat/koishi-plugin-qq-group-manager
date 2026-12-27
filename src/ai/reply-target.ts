@@ -97,6 +97,8 @@ export interface QuoteDecisionInput {
   viaTool?: boolean;
   lockedUserId?: string;
   mention?: boolean;
+  /** 本轮实际送入视觉模型的真图片消息 ID 列表（排除 sticker 表情包） */
+  visionImageRecordIds?: string[];
 }
 
 export type QuoteDecisionReason =
@@ -109,6 +111,8 @@ export type QuoteDecisionReason =
   | 'smart-cross-msg'
   | 'smart-question-match'
   | 'smart-disambiguate'
+  | 'smart-vision-photo'
+  | 'smart-explicit-rerouted'
   | 'smart-adjacent-plain'
   | 'smart-low-relevance'
   | 'smart-no-candidate';
@@ -175,9 +179,31 @@ function extractAtUsers(text: string): Set<string> {
   return users;
 }
 
+const STICKER_COMMENT_RE = /表情包|贴纸|动图|斗图|这表情/;
+
+function hasRealPhoto(cand: ChatRecord): boolean {
+  if (Array.isArray(cand.images) && cand.images.length > 0) {
+    return cand.images.some((img) => img && img.sticker !== true);
+  }
+  return String(cand.text || '').includes('[图片]');
+}
+
+function isStickerOrNoiseMessage(cand: ChatRecord): boolean {
+  return isTopicNoise(cand)
+    && !hasRealPhoto(cand)
+    && !cand.quote?.text
+    && !cand.forwardText;
+}
+
+function mentionsStickerItself(replyText: string): boolean {
+  return STICKER_COMMENT_RE.test(String(replyText || ''));
+}
+
 interface ScoredCandidate {
   record: ChatRecord;
   noise: boolean;
+  realPhoto: boolean;
+  isVisionTarget: boolean;
   lexScore: number;
   refBonus: number;
   recencyBonus: number;
@@ -188,25 +214,29 @@ interface ScoredCandidate {
 /**
  * 决策最终是否挂引用框以及具体引用哪一条消息。
  *
- * 优先级：模型显式指定 > 内容相关性本地打分决策（0 额外 Token、0 额外延迟）。
+ * 优先级：模型显式指定（非纯表情包/噪音） > 内容与看图相关性本地打分决策（0 额外 Token、0 额外延迟）。
  */
 export function decideQuoteTarget(input: QuoteDecisionInput): QuoteDecision {
   const mode: QuoteReplyMode = input.mode || 'smart';
+  let reroutedFromExplicitUserId = '';
 
-  // 1. 模型显式指定且目标有真实消息 ID 时优先采用
+  // 1. 模型显式指定且目标有真实消息 ID 时优先采用；若指向纯表情包/噪音且未点评表情包本身，则拦截并自动回溯实质句
   if (
     input.explicitRecord
     && !input.explicitRecord.self
     && !input.explicitRecord.command
     && isRealMessageId(input.explicitRecord.id)
   ) {
-    return {
-      shouldQuote: true,
-      target: input.explicitRecord,
-      quoteId: String(input.explicitRecord.id),
-      reason: 'explicit',
-      score: 1,
-    };
+    if (!isStickerOrNoiseMessage(input.explicitRecord) || mentionsStickerItself(input.replyText)) {
+      return {
+        shouldQuote: true,
+        target: input.explicitRecord,
+        quoteId: String(input.explicitRecord.id),
+        reason: 'explicit',
+        score: 1,
+      };
+    }
+    reroutedFromExplicitUserId = String(input.explicitRecord.userId || '');
   }
 
   if (mode === 'never') {
@@ -247,6 +277,11 @@ export function decideQuoteTarget(input: QuoteDecisionInput): QuoteDecision {
   const replyTokens = tokenizeForMatch(cleanReply);
   const replyLower = rawReply.toLowerCase();
   const atUsers = extractAtUsers(rawReply);
+  const visionSet = new Set(
+    (input.visionImageRecordIds || [])
+      .map((x) => String(x || '').trim())
+      .filter(Boolean),
+  );
 
   const scored: ScoredCandidate[] = candidates.map((cand, idx) => {
     const rawCand = [cand.text, cand.quote?.text, cand.forwardText?.slice(0, 160)]
@@ -255,10 +290,9 @@ export function decideQuoteTarget(input: QuoteDecisionInput): QuoteDecision {
     const cleanCand = stripNoiseForMatch(rawCand);
     const candTokens = tokenizeForMatch(cleanCand);
     const candKeywords = extractKeywords(cleanCand);
-    const noise = isTopicNoise(cand)
-      && !(Array.isArray(cand.images) && cand.images.length > 0)
-      && !cand.quote?.text
-      && !cand.forwardText;
+    const realPhoto = hasRealPhoto(cand);
+    const noise = isStickerOrNoiseMessage(cand);
+    const isVisionTarget = !noise && realPhoto && visionSet.has(String(cand.id || '').trim());
 
     let inter = 0;
     for (const tok of replyTokens) {
@@ -282,7 +316,15 @@ export function decideQuoteTarget(input: QuoteDecisionInput): QuoteDecision {
     if (kwBonus === 0 && !noise && inter >= 1 && QUESTION_RE.test(String(cand.text || ''))) {
       kwBonus = Math.min(0.18, inter * 0.10);
     }
-    const lexScore = Math.min(1, overlap * confidence + kwBonus);
+    // 中文陈述短句被虚词/连词包夹核心实词（如“智齿长得不好还是要拔牙”→“拔牙这事躲不过…”）时按共享二元组补轻量加成
+    if (kwBonus === 0 && !noise && inter >= 1 && rawReply.trim().length >= 12) {
+      kwBonus = Math.min(0.22, inter * 0.18);
+    }
+    let lexScore = Math.min(1, overlap * confidence + kwBonus);
+    // 中文单核心实词实质回复补强（避免“智齿长得不好还是要拔牙”→“拔牙这事躲不过…”被低重合误杀）
+    if (!noise && kwBonus >= 0.18 && rawReply.trim().length >= 12) {
+      lexScore = Math.min(1, Math.max(lexScore, kwBonus + 0.14));
+    }
 
     let refBonus = 0;
     const uid = String(cand.userId || '').trim();
@@ -293,10 +335,12 @@ export function decideQuoteTarget(input: QuoteDecisionInput): QuoteDecision {
     }
     const isQ = QUESTION_RE.test(String(cand.text || ''));
     if (isQ && rawReply.trim().length >= 6) refBonus += 0.10;
-    const hasMediaOrQuote = (Array.isArray(cand.images) && cand.images.length > 0)
+    const hasMediaOrQuote = realPhoto
       || Boolean(cand.quote?.text)
       || Boolean(cand.forwardText);
     if (hasMediaOrQuote && MEDIA_REF_RE.test(rawReply)) refBonus += 0.10;
+    if (isVisionTarget && rawReply.trim().length >= 6) refBonus += 0.42;
+    if (reroutedFromExplicitUserId && !noise && uid && uid === reroutedFromExplicitUserId) refBonus += 0.16;
     if (input.lockedUserId && uid && uid === String(input.lockedUserId)) refBonus += 0.05;
 
     const distFromEnd = candidates.length - 1 - idx;
@@ -311,7 +355,7 @@ export function decideQuoteTarget(input: QuoteDecisionInput): QuoteDecision {
       totalScore = contentScore + recencyBonus;
     }
 
-    return { record: cand, noise, lexScore, refBonus, recencyBonus, contentScore, totalScore };
+    return { record: cand, noise, realPhoto, isVisionTarget, lexScore, refBonus, recencyBonus, contentScore, totalScore };
   });
 
   // 挑出最高分候选
@@ -382,6 +426,40 @@ export function decideQuoteTarget(input: QuoteDecisionInput): QuoteDecision {
   const isQuestion = QUESTION_RE.test(String(best.record.text || ''));
   const alreadyAtTarget = atUsers.has(String(best.record.userId || ''));
 
+  // 5a. 看图回答：精准引用本轮送入视觉模型的原图
+  if (best.isVisionTarget && rawReply.trim().length >= 6 && !alreadyAtTarget) {
+    return {
+      shouldQuote: true,
+      target: best.record,
+      quoteId: String(best.record.id),
+      reason: 'smart-vision-photo',
+      score: Number(best.contentScore.toFixed(3)),
+    };
+  }
+
+  // 5b. 拦截了模型对纯表情包/噪音的显式引用：若回溯到实质句则改引实质句，否则不挂引用
+  if (reroutedFromExplicitUserId) {
+    if (
+      best.contentScore >= 0.18
+      || (String(best.record.userId || '') === reroutedFromExplicitUserId && rawReply.trim().length >= 8 && best.contentScore >= 0.12)
+    ) {
+      return {
+        shouldQuote: true,
+        target: best.record,
+        quoteId: String(best.record.id),
+        reason: 'smart-explicit-rerouted',
+        score: Number(best.contentScore.toFixed(3)),
+      };
+    }
+    return {
+      shouldQuote: false,
+      target: best.record,
+      quoteId: '',
+      reason: 'smart-low-relevance',
+      score: Number(best.contentScore.toFixed(3)),
+    };
+  }
+
   if (!isLatest) {
     if (latestIsNoise && (best.contentScore >= 0.22 || (isQuestion && best.contentScore >= 0.16))) {
       return {
@@ -438,7 +516,7 @@ export function decideQuoteTarget(input: QuoteDecisionInput): QuoteDecision {
       score: Number(best.contentScore.toFixed(3)),
     };
   }
-  if (best.contentScore >= 0.30 || (isQuestion && best.contentScore >= 0.22)) {
+  if (best.contentScore >= 0.26 || (isQuestion && best.contentScore >= 0.20)) {
     return {
       shouldQuote: true,
       target: best.record,

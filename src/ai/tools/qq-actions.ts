@@ -507,7 +507,7 @@ export function createSendMessageTool(opts: SendMessageToolOptions): SendMessage
         },
         reply_to_message_id: {
           type: 'string',
-          description: '可选：要引用的某条消息 ID（从上下文 [id=...] 读取）',
+          description: '可选：要引用的某条实质消息 ID（从上下文 [id=...] 读取）；仅在明确针对某一句具体内容或图片回复时填写，严禁填写纯 [表情] 或水句的 ID；针对整段话接话时留空。',
         },
       },
       required: ['text'],

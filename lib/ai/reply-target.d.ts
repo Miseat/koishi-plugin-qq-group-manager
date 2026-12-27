@@ -48,8 +48,10 @@ export interface QuoteDecisionInput {
     viaTool?: boolean;
     lockedUserId?: string;
     mention?: boolean;
+    /** 本轮实际送入视觉模型的真图片消息 ID 列表（排除 sticker 表情包） */
+    visionImageRecordIds?: string[];
 }
-export type QuoteDecisionReason = 'explicit' | 'never' | 'random-defer' | 'always-best-match' | 'always-current' | 'smart-noise-skip' | 'smart-cross-msg' | 'smart-question-match' | 'smart-disambiguate' | 'smart-adjacent-plain' | 'smart-low-relevance' | 'smart-no-candidate';
+export type QuoteDecisionReason = 'explicit' | 'never' | 'random-defer' | 'always-best-match' | 'always-current' | 'smart-noise-skip' | 'smart-cross-msg' | 'smart-question-match' | 'smart-disambiguate' | 'smart-vision-photo' | 'smart-explicit-rerouted' | 'smart-adjacent-plain' | 'smart-low-relevance' | 'smart-no-candidate';
 export interface QuoteDecision {
     shouldQuote: boolean;
     target?: ChatRecord;
@@ -60,6 +62,6 @@ export interface QuoteDecision {
 /**
  * 决策最终是否挂引用框以及具体引用哪一条消息。
  *
- * 优先级：模型显式指定 > 内容相关性本地打分决策（0 额外 Token、0 额外延迟）。
+ * 优先级：模型显式指定（非纯表情包/噪音） > 内容与看图相关性本地打分决策（0 额外 Token、0 额外延迟）。
  */
 export declare function decideQuoteTarget(input: QuoteDecisionInput): QuoteDecision;

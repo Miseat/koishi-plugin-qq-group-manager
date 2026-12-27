@@ -1856,6 +1856,7 @@ export class AiEngine {
       const executedTraces: ToolTraceEntry[] = [];
       const preferSendMessageTool = Boolean(fromBurst && this.setting(session, 'aiPreferSendMessageTool') !== false);
       const sendMessageEnabled = !budget.degraded && (preferSendMessageTool || commonTools.length > 0 || adminTools.length > 0);
+      let visionImageRecordIds: string[] = [];
       const sendMessageHandle = sendMessageEnabled
         ? createSendMessageTool({
           allowAtAll: isAdmin,
@@ -1894,6 +1895,7 @@ export class AiEngine {
               viaTool: true,
               lockedUserId: burstPayload?.lockedUserId,
               mention,
+              visionImageRecordIds,
             });
             const partId = `self-${this.now()}-${Math.random().toString(36).slice(2, 6)}`;
             const partQuote: RenderedQuote | undefined = qDec.shouldQuote && qDec.target && qDec.target.id !== record.id
@@ -1984,7 +1986,9 @@ export class AiEngine {
         this.host.logger.info(`[ai-debug] system=${prompt.system}\n[ai-debug] user=${prompt.user}`);
       }
 
-      const images = await this.collectImages(session, record, state);
+      const visionBundle = await this.collectImagesWithSources(session, record, state);
+      const images = visionBundle.images;
+      visionImageRecordIds = visionBundle.photoRecordIds;
       const searchTools: ToolDefinition[] = effectiveSearchToolsEnabled ? this.buildSearchTools(session) : [];
       const allTools: ToolDefinition[] = [
         ...searchTools,
@@ -2293,6 +2297,7 @@ export class AiEngine {
         viaTool: false,
         lockedUserId: burstPayload?.lockedUserId,
         mention,
+        visionImageRecordIds: result.degradedToText ? [] : visionImageRecordIds,
       });
       const effectiveTarget = qDec.target || targetRecord;
       const quoteId = qDec.shouldQuote ? qDec.quoteId : '';
@@ -3038,7 +3043,11 @@ export class AiEngine {
     return blocks.join('\n');
   }
 
-  private recentImageRecords(state: GroupState, record: ChatRecord, maxAgeMs = 120000): RenderedImage[] {
+  private recentImageSources(
+    state: GroupState,
+    record: ChatRecord,
+    maxAgeMs = 120000,
+  ): Array<{ recordId: string; image: RenderedImage }> {
     const cutoff = Number(record.at) - maxAgeMs;
     const candidates = state.records
       .filter((item) => (
@@ -3050,21 +3059,28 @@ export class AiEngine {
       ))
       .slice(-4)
       .reverse();
-    const out: RenderedImage[] = [];
+    const out: Array<{ recordId: string; image: RenderedImage }> = [];
     for (const item of candidates) {
-      for (const image of item.images) out.push(image);
+      for (const image of item.images) {
+        out.push({ recordId: String(item.id || ''), image });
+      }
     }
     return out;
   }
 
-  private async collectImages(session: any, record: ChatRecord, state: GroupState): Promise<string[]> {
-    if (this.config.aiEnableImageRecognition === false) return [];
+  private async collectImagesWithSources(
+    session: any,
+    record: ChatRecord,
+    state: GroupState,
+  ): Promise<{ images: string[]; photoRecordIds: string[] }> {
+    if (this.config.aiEnableImageRecognition === false) return { images: [], photoRecordIds: [] };
     const maxCount = Math.max(0, Number(this.config.aiImageMaxCount ?? 2));
-    if (!maxCount) return [];
+    if (!maxCount) return { images: [], photoRecordIds: [] };
 
     const own = record.images.length ? record.images : this.host.extractImages(session);
     // 用户常见的“先发图，再单独 @ 一句”：当前消息没有图，回看同一用户最近 2 分钟内的图
-    const fallback = own.length ? [] : this.recentImageRecords(state, record);
+    const fallbackSources = own.length ? [] : this.recentImageSources(state, record);
+    const fallback = fallbackSources.map((s) => s.image);
     let quoted: RenderedImage[] = record.quote
       ? (record.quote.images?.length ? record.quote.images : this.host.extractImages(session?.quote))
       : [];
@@ -3073,13 +3089,30 @@ export class AiEngine {
       quoted = await this.host.fetchQuotedImages(session, record.quote);
     }
     const items = pickImages([...own, ...fallback], quoted, maxCount);
-    if (!items.length) return [];
+    if (!items.length) return { images: [], photoRecordIds: [] };
 
-    return resolveImages(
+    const dataUrls = await resolveImages(
       items,
       (ref) => this.host.resolveImage(ref, session),
       { maxCount, budgetMs: Number(this.config.aiImageBudgetMs ?? 6000) },
     );
+    if (!dataUrls.length) return { images: [], photoRecordIds: [] };
+
+    const idSet = new Set<string>();
+    const pushId = (id: string | undefined) => {
+      const s = String(id || '').trim();
+      if (s && !s.startsWith('local-') && !s.startsWith('self-')) idSet.add(s);
+    };
+    if (own.some((img) => img && img.sticker !== true)) pushId(record.id);
+    for (const s of fallbackSources) {
+      if (s.image && s.image.sticker !== true) pushId(s.recordId);
+    }
+    if (quoted.some((img) => img && img.sticker !== true)) pushId(record.quote?.id);
+    return { images: dataUrls, photoRecordIds: [...idSet] };
+  }
+
+  private async collectImages(session: any, record: ChatRecord, state: GroupState): Promise<string[]> {
+    return (await this.collectImagesWithSources(session, record, state)).images;
   }
 
   /**

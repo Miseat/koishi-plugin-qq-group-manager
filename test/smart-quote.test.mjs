@@ -246,3 +246,67 @@ test('AiEngine 集成: 普通文本与 send_message 均按相关性补引；rand
     engine3.dispose();
   }
 });
+
+test('smart: 拦截模型显式引用纯表情包(含sticker图)并自动回溯同人实质句', () => {
+  const r1 = rec('m1', 'u1', '还记得', '医生说拔完牙不能喝酒得忍一个月');
+  const r2 = rec('m2', 'u1', '还记得', '[表情]', {
+    images: [{ url: 'http://example.com/sticker.gif', ref: 'sticker.gif', sticker: true }],
+  });
+  const d = decideQuoteTarget({
+    mode: 'smart',
+    replyText: '喝酒杀菌是开玩笑的，真别喝，伤口感染了麻烦',
+    records: [r1, r2],
+    current: r2,
+    explicitRecord: r2,
+  });
+  assert.equal(d.shouldQuote, true);
+  assert.equal(d.quoteId, 'm1');
+  assert.equal(d.reason, 'smart-explicit-rerouted');
+});
+
+test('smart: 模型显式引用纯表情包且前面无相关实质句时不挂引用', () => {
+  const r1 = rec('m1', 'u2', '路人', '晚饭去吃黄焖鸡');
+  const r2 = rec('m2', 'u1', '无底洞', '[表情]', {
+    images: [{ url: 'http://example.com/s.png', ref: 's.png', sticker: true }],
+  });
+  const d = decideQuoteTarget({
+    mode: 'smart',
+    replyText: '笑死我了',
+    records: [r1, r2],
+    current: r2,
+    explicitRecord: r2,
+  });
+  assert.equal(d.shouldQuote, false);
+  assert.equal(d.quoteId, '');
+});
+
+test('smart: 看图回答精准引用本轮送入视觉模型的原图', () => {
+  const r1 = rec('m1', 'u1', '无底洞', '今天天气好冷啊');
+  const r2 = rec('img1', 'u2', '蚊子', '[图片]', {
+    images: [{ url: 'http://example.com/weather.jpg', ref: 'weather.jpg', sticker: false }],
+  });
+  const d = decideQuoteTarget({
+    mode: 'smart',
+    replyText: '闽侯才8度，还带霜冻预警，出门记得多穿点',
+    records: [r1, r2],
+    current: r2,
+    visionImageRecordIds: ['img1'],
+  });
+  assert.equal(d.shouldQuote, true);
+  assert.equal(d.quoteId, 'img1');
+  assert.equal(d.reason, 'smart-vision-photo');
+});
+
+test('smart: 中文单核心实词短句（多人群聊）精准引用不再被误杀', () => {
+  const r1 = rec('m1', 'u1', '甲', '中午点的外卖还没送到');
+  const r2 = rec('m2', 'u2', '无底洞', '智齿长得不好还是要拔牙');
+  const d = decideQuoteTarget({
+    mode: 'smart',
+    replyText: '拔牙这事躲不过，长歪了不拔早晚把旁边那颗顶坏',
+    records: [r1, r2],
+    current: r2,
+  });
+  assert.equal(d.shouldQuote, true);
+  assert.equal(d.quoteId, 'm2');
+  assert.equal(d.reason, 'smart-disambiguate');
+});
