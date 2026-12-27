@@ -2,9 +2,16 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## 2.2.0-2（实验预发布）
+## 2.1.1-1（实验预发布）
 
-> 实验分支 `exp/v2.2.0` 第二次服务器验收版本（refs #20），未发布 npm、未合并 `master`；可按 tag `v2.2.0-2` 回滚。
+> 实验分支 `exp/v2.1.1` 第一次服务器验收版本（refs #19、#20），由原误开 `exp/v2.2.0`（`2.2.0-1` / `2.2.0-2`）合并回正；未发布 npm、未合并 `master`，可按 tag `v2.1.1-1` 回滚。
+
+### 新增与修复（refs #19）
+- **新增智能相关性引用模式 `aiQuoteReplyMode: 'smart'`（设为新默认，`src/ai/reply-target.ts`、`src/ai/engine.ts`、`src/index.ts`）**：
+  - 新增纯函数 `decideQuoteTarget()`：模型显式指定的 `<reply to="#索引">` / `reply_to_message_id`（需为真实存在且非伪造 ID）优先；未显式指定时，按有效词元重合、关键词命中、`@`/昵称呼应、问句特征与噪音降权打分（0 额外 Token、0 额外延迟），智能决定「要不要引」以及「精准引用哪一句」。
+  - `always` 模式升级为优先引用内容相关性最高的非噪音消息；保留 `never` 与 `random` 向后兼容。
+- **修复 `send_message` 未传引用时被底层按 50% 概率强塞引用的 Bug（`src/service.js`、`src/ai/engine.ts`）**：
+  - `service.sendReply()` 默认模式切为 `'smart'` 并新增 `noQuote: true` 标志；`engine.ts` 两条发言出口统一接入 `decideQuoteTarget()`，并在 `ai-reply` / `ai.reply.sent` 中记录 `quoteReason`。
 
 ### 优化与新增（refs #20）
 - **攒批目标锁定改为按连续活跃时间段与时间相关性选人（`src/ai/topic-cache.ts`）**：
@@ -14,17 +21,6 @@
   - 内置硬 TTL `10s`（到期强制释锁加速收口）与被锁人静默失锁超时 `6s`（超时后重跑 `selectBurstTarget()`，新人接管则平滑 `relocked`，否则置空等待收口）；
   - `flush()` 时兜底清理过期锁定，防止已沉默旧人污染提示词与智能引用。
   - **全黑盒实现**：不修改 `src/index.ts` Config Schema，不向 WebUI 暴露任何新增调节项。
-
-## 2.2.0-1（实验预发布）
-
-> 实验分支 `exp/v2.2.0` 第一次服务器验收版本（refs #19），未发布 npm、未合并 `master`；可按 tag `v2.2.0-1` 回滚。
-
-### 新增与修复（refs #19）
-- **新增智能相关性引用模式 `aiQuoteReplyMode: 'smart'`（设为新默认，`src/ai/reply-target.ts`、`src/ai/engine.ts`、`src/index.ts`）**：
-  - 新增纯函数 `decideQuoteTarget()`：模型显式指定的 `<reply to="#索引">` / `reply_to_message_id`（需为真实存在且非伪造 ID）优先；未显式指定时，按有效词元重合、关键词命中、`@`/昵称呼应、问句特征与噪音降权打分（0 额外 Token、0 额外延迟），智能决定「要不要引」以及「精准引用哪一句」。
-  - `always` 模式升级为优先引用内容相关性最高的非噪音消息；保留 `never` 与 `random` 向后兼容。
-- **修复 `send_message` 未传引用时被底层按 50% 概率强塞引用的 Bug（`src/service.js`、`src/ai/engine.ts`）**：
-  - `service.sendReply()` 默认模式切为 `'smart'` 并新增 `noQuote: true` 标志；`engine.ts` 两条发言出口统一接入 `decideQuoteTarget()`，并在 `ai-reply` / `ai.reply.sent` 中记录 `quoteReason`。
 
 ## 2.1.0
 
