@@ -493,7 +493,7 @@ export function createSendMessageTool(opts: SendMessageToolOptions): SendMessage
   const tool: ToolDefinition = {
     name: 'send_message',
     description: preferToolMode
-      ? `向当前群发送消息的主工具。针对整段聊天自然插话时不要传 reply_to_message_id（直接发文字）；仅在多话题穿插需要指明对象时传 reply_to_message_id；想拆成 2~3 句自然对聊或同时回应不同群友时，可在同一轮连续调用多次（单轮最多 ${maxCalls} 次）。调用成功后本轮即完成发言，无需额外回复正文。`
+      ? `向当前群发送消息的主工具。针对整段聊天自然插话时可不传 reply_to_message_id；有明确单句指代时传对应 reply_to_message_id，未传时系统也会按回复相关性判断是否补引用；想拆成 2~3 句自然对聊或同时回应不同群友时，可在同一轮连续调用多次（单轮最多 ${maxCalls} 次）。调用成功后本轮即完成发言，无需额外回复正文。`
       : `立即向当前群发送一条消息（支持结构化艾特群友与指定引用）。适合需要真正 @ 某人、一句话没说完想换个角度再补充一句、或同时回复不同人的场景；单轮最多调用 ${maxCalls} 次。日常普通一句回复直接输出正文即可，不必每次都调本工具；若本轮已通过本工具把想说的话发完，最后直接输出 <pass/> 结束，避免重复发言。`,
     terminal: preferToolMode ? true : undefined,
     parameters: {

@@ -34,6 +34,7 @@ export interface AiHost {
     sendReply(session: any, text: string, options?: {
         quoteId?: string;
         allowAtAll?: boolean;
+        noQuote?: boolean;
     }): Promise<void>;
     /** 发送系统提示（不引用、不进入 AI 上下文），用于冷却提示等 */
     sendNotice?(session: any, text: string): Promise<void>;

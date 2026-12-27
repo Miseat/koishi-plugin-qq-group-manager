@@ -37,3 +37,29 @@ export interface ResolvedReply {
 }
 /** 用本轮索引表校验模型指定的目标；非法目标回退当前消息。 */
 export declare function resolveReplyTarget(indexMap: Map<number, ChatRecord>, current: ChatRecord, index?: number): ResolvedReply;
+export type QuoteReplyMode = 'smart' | 'always' | 'never' | 'random';
+export interface QuoteDecisionInput {
+    mode: QuoteReplyMode;
+    replyText: string;
+    records: ChatRecord[];
+    current: ChatRecord;
+    /** 模型显式指定并已通过校验的历史/当前消息（若有） */
+    explicitRecord?: ChatRecord | null;
+    viaTool?: boolean;
+    lockedUserId?: string;
+    mention?: boolean;
+}
+export type QuoteDecisionReason = 'explicit' | 'never' | 'random-defer' | 'always-best-match' | 'always-current' | 'smart-noise-skip' | 'smart-cross-msg' | 'smart-question-match' | 'smart-disambiguate' | 'smart-adjacent-plain' | 'smart-low-relevance' | 'smart-no-candidate';
+export interface QuoteDecision {
+    shouldQuote: boolean;
+    target?: ChatRecord;
+    quoteId: string;
+    reason: QuoteDecisionReason;
+    score: number;
+}
+/**
+ * 决策最终是否挂引用框以及具体引用哪一条消息。
+ *
+ * 优先级：模型显式指定 > 内容相关性本地打分决策（0 额外 Token、0 额外延迟）。
+ */
+export declare function decideQuoteTarget(input: QuoteDecisionInput): QuoteDecision;

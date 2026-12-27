@@ -315,7 +315,7 @@ function buildUserPromptParts(input: PromptInput): UserPromptParts {
   if (input.preferSendMessageTool) {
     lines.push(
       input.allowPass
-        ? `请优先调用 send_message 工具发言（针对整段话插话时省略 reply_to_message_id 直接发文字；只有多话题穿插需要明确指代某一条时才填 reply_to_message_id；可同轮连续调用 1~3 次自然拆句对聊）。如果当前消息不需要你接话，不要调用 send_message，只输出 ${PASS_TOKEN}。`
+        ? `请优先调用 send_message 工具发言（针对整段话插话时可省略 reply_to_message_id，有明确单句指代时填对应 ID，未填时系统也会按回复相关性判断是否补引用；可同轮连续调用 1~3 次自然拆句对聊）。如果当前消息不需要你接话，不要调用 send_message，只输出 ${PASS_TOKEN}。`
         : '当前消息点名了你，必须回应；可调用 send_message 或直接输出回复正文，不要输出 <pass/>。',
     );
   } else {

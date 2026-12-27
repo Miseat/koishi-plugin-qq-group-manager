@@ -380,7 +380,7 @@ export class QQGroupManagerService extends koishi_1.Service<any, koishi_1.Contex
     fetchQuotedImages(session: any, quote: any): Promise<any[]>;
     /** 供 AI 引擎把图片引用转成 data URL */
     resolveImage(ref: any, session: any): Promise<any>;
-    /** AI 回复发送：支持受控 <at qq="..."/> / <at all/> 渲染；显式指定 quoteId 时一定引用该消息；否则按 aiQuoteReplyMode 决定 */
+    /** AI 回复发送：支持受控 <at qq="..."/> / <at all/> 渲染；显式指定 quoteId 时一定引用该消息；noQuote 为 true 时强制不引用；默认 smart 模式由上层相关性决策决定 */
     sendReply(session: any, text: any, options?: {}): Promise<void>;
     /** 系统提示（例如「冷却中」），不引用原消息、不写入 AI 上下文 */
     sendNotice(session: any, text: any): Promise<void>;
