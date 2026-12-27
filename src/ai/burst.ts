@@ -11,12 +11,18 @@
 import type { ChatRecord } from './state';
 import { shouldExtendBurst } from './topic-cache';
 
+/** 黑盒默认锁定时间限制：硬 TTL 10s，被锁人静默失锁超时 6s（不暴露给 WebUI） */
+export const DEFAULT_BURST_LOCK_TTL_MS = 10_000;
+export const DEFAULT_BURST_LOCK_IDLE_MS = 6_000;
+
 export interface BurstConfig {
   initialWaitMs?: number;
   minWaitMs?: number;
   decayFactor?: number;
   maxTotalWaitMs?: number;
   maxBurstMessages?: number;
+  lockMaxDurationMs?: number;
+  lockIdleTimeoutMs?: number;
 }
 
 interface NormalizedBurstConfig {
@@ -25,9 +31,20 @@ interface NormalizedBurstConfig {
   decayFactor: number;
   maxTotalWaitMs: number;
   maxBurstMessages: number;
+  lockMaxDurationMs: number;
+  lockIdleTimeoutMs: number;
 }
 
 export type BurstFlushReason = 'quiet' | 'max-wait' | 'max-messages';
+export type BurstLockEvent = 'lock-idle-expired' | 'lock-ttl-expired' | 'relocked';
+
+export interface BurstRelockCandidate {
+  lockedUserId: string;
+  lockedUserName: string;
+  topicId?: string;
+  topicName?: string;
+  anchorTexts?: string[];
+}
 
 export interface BurstFlushPayload {
   groupKey: string;
@@ -78,6 +95,8 @@ interface PendingBurst {
   topicId: string;
   topicName: string;
   anchorTexts: string[];
+  lockedAt: number;
+  lockedUserLastActiveAt: number;
   config: NormalizedBurstConfig;
   quietTimer: any;
   maxTimer: any;
@@ -86,9 +105,23 @@ interface PendingBurst {
 
 export type BurstIncomingResult =
   | { action: 'none' }
-  | { action: 'ignored'; reason: string }
-  | { action: 'extended'; reason: string; nextWaitMs: number; currentWaitMs: number; burstMessages: number }
-  | { action: 'flushed'; reason: BurstFlushReason; burstMessages: number };
+  | { action: 'ignored'; reason: string; lockEvent?: BurstLockEvent; lockedUserId?: string }
+  | {
+    action: 'extended';
+    reason: string;
+    nextWaitMs: number;
+    currentWaitMs: number;
+    burstMessages: number;
+    lockEvent?: BurstLockEvent;
+    lockedUserId?: string;
+  }
+  | {
+    action: 'flushed';
+    reason: BurstFlushReason;
+    burstMessages: number;
+    lockEvent?: BurstLockEvent;
+    lockedUserId?: string;
+  };
 
 export interface BurstCancelResult {
   cancelled: boolean;
@@ -104,7 +137,20 @@ function normalizeConfig(raw: BurstConfig = {}): NormalizedBurstConfig {
   const factorNum = Number(raw.decayFactor ?? 0.7);
   const decayFactor = Math.max(0.3, Math.min(0.95, Number.isFinite(factorNum) ? factorNum : 0.7));
   const maxBurstMessages = Math.max(1, Math.floor(Number(raw.maxBurstMessages ?? 5)));
-  return { initialWaitMs, minWaitMs, decayFactor, maxTotalWaitMs, maxBurstMessages };
+  const lockMaxDurationMs = Math.max(1000, Number(raw.lockMaxDurationMs ?? DEFAULT_BURST_LOCK_TTL_MS));
+  const lockIdleTimeoutMs = Math.max(
+    1000,
+    Math.min(lockMaxDurationMs, Number(raw.lockIdleTimeoutMs ?? DEFAULT_BURST_LOCK_IDLE_MS)),
+  );
+  return {
+    initialWaitMs,
+    minWaitMs,
+    decayFactor,
+    maxTotalWaitMs,
+    maxBurstMessages,
+    lockMaxDurationMs,
+    lockIdleTimeoutMs,
+  };
 }
 
 export class BurstCoordinator {
@@ -135,6 +181,7 @@ export class BurstCoordinator {
     burstMessages: number;
     lockedUserId: string;
     lockedUserName: string;
+    lockedAt: number;
     topicId: string;
     topicName: string;
   } | null {
@@ -146,6 +193,7 @@ export class BurstCoordinator {
       burstMessages: p.burstMessages,
       lockedUserId: p.lockedUserId,
       lockedUserName: p.lockedUserName,
+      lockedAt: p.lockedAt,
       topicId: p.topicId,
       topicName: p.topicName,
     };
@@ -167,15 +215,20 @@ export class BurstCoordinator {
     if (!pending) return;
     this.pendings.delete(groupKey);
     this.clearTimers(pending);
-    const totalWaitMs = Math.max(0, this.now() - pending.startedAt);
+    const now = this.now();
+    const totalWaitMs = Math.max(0, now - pending.startedAt);
+    const lockExpired = Boolean(pending.lockedUserId) && (
+      (pending.lockedAt > 0 && (now - pending.lockedAt) >= pending.config.lockMaxDurationMs)
+      || (now - pending.lockedUserLastActiveAt) >= pending.config.lockIdleTimeoutMs
+    );
     pending.onFlush({
       groupKey: pending.groupKey,
       session: pending.latestSession,
       record: pending.latestRecord,
       decision: pending.decision,
       traceId: pending.traceId,
-      lockedUserId: pending.lockedUserId,
-      lockedUserName: pending.lockedUserName,
+      lockedUserId: lockExpired ? '' : pending.lockedUserId,
+      lockedUserName: lockExpired ? '' : pending.lockedUserName,
       topicId: pending.topicId,
       topicName: pending.topicName,
       burstCount: pending.burstMessages,
@@ -213,6 +266,8 @@ export class BurstCoordinator {
       topicId: params.topicId,
       topicName: params.topicName,
       anchorTexts: [...(params.anchorTexts || [])].slice(-6),
+      lockedAt: params.lockedUserId ? now : 0,
+      lockedUserLastActiveAt: now,
       config: cfg,
       quietTimer: null,
       maxTimer: null,
@@ -227,10 +282,53 @@ export class BurstCoordinator {
 
   onIncoming(
     groupKey: string,
-    input: { record: ChatRecord; session: any; recordTopicId: string },
+    input: {
+      record: ChatRecord;
+      session: any;
+      recordTopicId: string;
+      relock?: () => BurstRelockCandidate | null;
+    },
   ): BurstIncomingResult {
     const pending = this.pendings.get(groupKey);
     if (!pending) return { action: 'none' };
+
+    const now = this.now();
+    let lockEvent: BurstLockEvent | undefined;
+
+    if (pending.lockedUserId) {
+      // 1) 硬 TTL：到期强制释锁，不再重锁，加速收口
+      if (pending.lockedAt > 0 && (now - pending.lockedAt) >= pending.config.lockMaxDurationMs) {
+        pending.lockedUserId = '';
+        pending.lockedUserName = '';
+        pending.lockedAt = 0;
+        lockEvent = 'lock-ttl-expired';
+      } else if ((now - pending.lockedUserLastActiveAt) >= pending.config.lockIdleTimeoutMs) {
+        // 2) 静默失锁：尝试基于最新连续活跃段平滑改锁，否则释锁自然收口
+        const prevLockedUserId = pending.lockedUserId;
+        pending.lockedUserId = '';
+        pending.lockedUserName = '';
+        pending.lockedAt = 0;
+        lockEvent = 'lock-idle-expired';
+        if (input.relock && (now - pending.startedAt) < pending.config.maxTotalWaitMs) {
+          const next = input.relock();
+          if (next && next.lockedUserId && next.lockedUserId !== prevLockedUserId) {
+            pending.lockedUserId = next.lockedUserId;
+            pending.lockedUserName = next.lockedUserName || next.lockedUserId;
+            pending.lockedAt = now;
+            pending.lockedUserLastActiveAt = now;
+            if (next.topicId && next.topicId !== 'misc') {
+              pending.topicId = next.topicId;
+              if (next.topicName) pending.topicName = next.topicName;
+            }
+            if (Array.isArray(next.anchorTexts) && next.anchorTexts.length) {
+              const merged = [...pending.anchorTexts, ...next.anchorTexts.map((t) => String(t || '').trim()).filter(Boolean)];
+              pending.anchorTexts = merged.slice(-6);
+            }
+            lockEvent = 'relocked';
+          }
+        }
+      }
+    }
 
     const check = shouldExtendBurst({
       record: input.record,
@@ -240,12 +338,19 @@ export class BurstCoordinator {
       anchorTexts: pending.anchorTexts,
     });
     if (!check.extend) {
-      return { action: 'ignored', reason: check.reason };
+      return {
+        action: 'ignored',
+        reason: check.reason,
+        ...(lockEvent ? { lockEvent } : {}),
+        lockedUserId: pending.lockedUserId,
+      };
     }
 
-    const now = this.now();
     pending.burstMessages += 1;
     pending.lastEventAt = now;
+    if (pending.lockedUserId && String(input.record.userId || '') === pending.lockedUserId) {
+      pending.lockedUserLastActiveAt = now;
+    }
     pending.latestRecord = input.record;
     pending.latestSession = input.session;
     if (input.record.text?.trim()) {
@@ -258,13 +363,27 @@ export class BurstCoordinator {
     const elapsed = Math.max(0, now - pending.startedAt);
     if (pending.burstMessages >= pending.config.maxBurstMessages) {
       const count = pending.burstMessages;
+      const currentLockedUserId = pending.lockedUserId;
       this.flush(groupKey, 'max-messages');
-      return { action: 'flushed', reason: 'max-messages', burstMessages: count };
+      return {
+        action: 'flushed',
+        reason: 'max-messages',
+        burstMessages: count,
+        ...(lockEvent ? { lockEvent } : {}),
+        lockedUserId: currentLockedUserId,
+      };
     }
     if (elapsed >= pending.config.maxTotalWaitMs) {
       const count = pending.burstMessages;
+      const currentLockedUserId = pending.lockedUserId;
       this.flush(groupKey, 'max-wait');
-      return { action: 'flushed', reason: 'max-wait', burstMessages: count };
+      return {
+        action: 'flushed',
+        reason: 'max-wait',
+        burstMessages: count,
+        ...(lockEvent ? { lockEvent } : {}),
+        lockedUserId: currentLockedUserId,
+      };
     }
 
     pending.currentWaitMs = Math.max(
@@ -281,6 +400,8 @@ export class BurstCoordinator {
       nextWaitMs: delay,
       currentWaitMs: pending.currentWaitMs,
       burstMessages: pending.burstMessages,
+      ...(lockEvent ? { lockEvent } : {}),
+      lockedUserId: pending.lockedUserId,
     };
   }
 

@@ -8,14 +8,27 @@
  * - 纯 TypeScript，零 Koishi 依赖，支持注入时钟与定时器便于单测。
  */
 import type { ChatRecord } from './state';
+/** 黑盒默认锁定时间限制：硬 TTL 10s，被锁人静默失锁超时 6s（不暴露给 WebUI） */
+export declare const DEFAULT_BURST_LOCK_TTL_MS = 10000;
+export declare const DEFAULT_BURST_LOCK_IDLE_MS = 6000;
 export interface BurstConfig {
     initialWaitMs?: number;
     minWaitMs?: number;
     decayFactor?: number;
     maxTotalWaitMs?: number;
     maxBurstMessages?: number;
+    lockMaxDurationMs?: number;
+    lockIdleTimeoutMs?: number;
 }
 export type BurstFlushReason = 'quiet' | 'max-wait' | 'max-messages';
+export type BurstLockEvent = 'lock-idle-expired' | 'lock-ttl-expired' | 'relocked';
+export interface BurstRelockCandidate {
+    lockedUserId: string;
+    lockedUserName: string;
+    topicId?: string;
+    topicName?: string;
+    anchorTexts?: string[];
+}
 export interface BurstFlushPayload {
     groupKey: string;
     session: any;
@@ -52,16 +65,22 @@ export type BurstIncomingResult = {
 } | {
     action: 'ignored';
     reason: string;
+    lockEvent?: BurstLockEvent;
+    lockedUserId?: string;
 } | {
     action: 'extended';
     reason: string;
     nextWaitMs: number;
     currentWaitMs: number;
     burstMessages: number;
+    lockEvent?: BurstLockEvent;
+    lockedUserId?: string;
 } | {
     action: 'flushed';
     reason: BurstFlushReason;
     burstMessages: number;
+    lockEvent?: BurstLockEvent;
+    lockedUserId?: string;
 };
 export interface BurstCancelResult {
     cancelled: boolean;
@@ -82,6 +101,7 @@ export declare class BurstCoordinator {
         burstMessages: number;
         lockedUserId: string;
         lockedUserName: string;
+        lockedAt: number;
         topicId: string;
         topicName: string;
     } | null;
@@ -95,6 +115,7 @@ export declare class BurstCoordinator {
         record: ChatRecord;
         session: any;
         recordTopicId: string;
+        relock?: () => BurstRelockCandidate | null;
     }): BurstIncomingResult;
     cancel(groupKey: string, reason?: string): BurstCancelResult;
     dispose(): void;
