@@ -180,6 +180,21 @@ function extractAtUsers(text: string): Set<string> {
 }
 
 const STICKER_COMMENT_RE = /表情包|贴纸|动图|斗图|这表情/;
+const SINGLE_CHAR_STOP_SET = new Set(
+  '我你他她它的是不了在有和就都也这那去来吗嘛呢吧啊哦嗯呀哈很太还又才要会能想说看人个上下来里好大一小多长少给让把被跟对向往从到为着过得地之其与或而但如因为所若虽没别刚正再先最更很真挺啥咋哪谁干弄搞做点些儿只没'.split(''),
+);
+
+function hasSharedContentChar(a: string, b: string): boolean {
+  const charsA = new Set(
+    (String(a || '').match(/[\u4e00-\u9fff]/g) || []).filter((ch) => !SINGLE_CHAR_STOP_SET.has(ch)),
+  );
+  if (!charsA.size) return false;
+  const charsB = String(b || '').match(/[\u4e00-\u9fff]/g) || [];
+  for (const ch of charsB) {
+    if (charsA.has(ch)) return true;
+  }
+  return false;
+}
 
 function hasRealPhoto(cand: ChatRecord): boolean {
   if (Array.isArray(cand.images) && cand.images.length > 0) {
@@ -282,6 +297,25 @@ export function decideQuoteTarget(input: QuoteDecisionInput): QuoteDecision {
       .map((x) => String(x || '').trim())
       .filter(Boolean),
   );
+  const currentAt = Number(input.current?.at) || 0;
+  const currentUserId = String(input.current?.userId || '').trim();
+  const currentIsNoise = Boolean(input.current && isStickerOrNoiseMessage(input.current));
+  let immediateSameUserId = '';
+  if (currentIsNoise && currentUserId) {
+    const curId = String(input.current?.id || '').trim();
+    for (let i = candidates.length - 1, checked = 0; i >= 0 && checked < 3; i -= 1) {
+      const c = candidates[i];
+      if (!c || String(c.id || '').trim() === curId) continue;
+      checked += 1;
+      if (isStickerOrNoiseMessage(c)) continue;
+      if (String(c.userId || '').trim() !== currentUserId) continue;
+      const cAt = Number(c.at) || 0;
+      if (currentAt <= 0 || cAt <= 0 || (currentAt - cAt) <= 30_000) {
+        immediateSameUserId = String(c.id || '').trim();
+      }
+      break;
+    }
+  }
 
   const scored: ScoredCandidate[] = candidates.map((cand, idx) => {
     const rawCand = [cand.text, cand.quote?.text, cand.forwardText?.slice(0, 160)]
@@ -293,6 +327,9 @@ export function decideQuoteTarget(input: QuoteDecisionInput): QuoteDecision {
     const realPhoto = hasRealPhoto(cand);
     const noise = isStickerOrNoiseMessage(cand);
     const isVisionTarget = !noise && realPhoto && visionSet.has(String(cand.id || '').trim());
+    const uid = String(cand.userId || '').trim();
+    const isQ = QUESTION_RE.test(String(cand.text || ''));
+    const isImmediateSameUser = Boolean(immediateSameUserId && String(cand.id || '').trim() === immediateSameUserId);
 
     let inter = 0;
     for (const tok of replyTokens) {
@@ -313,12 +350,16 @@ export function decideQuoteTarget(input: QuoteDecisionInput): QuoteDecision {
       }
     }
     // 中文问句常用较短实词切入（如“周末去哪玩”→“周末天气好去爬山”），完整短语未命中时按共享词元补轻量加成
-    if (kwBonus === 0 && !noise && inter >= 1 && QUESTION_RE.test(String(cand.text || ''))) {
+    if (kwBonus === 0 && !noise && inter >= 1 && isQ) {
       kwBonus = Math.min(0.18, inter * 0.10);
     }
     // 中文陈述短句被虚词/连词包夹核心实词（如“智齿长得不好还是要拔牙”→“拔牙这事躲不过…”）时按共享二元组补轻量加成
     if (kwBonus === 0 && !noise && inter >= 1 && rawReply.trim().length >= 12) {
       kwBonus = Math.min(0.22, inter * 0.18);
+    }
+    // 单字实义词兜底（如“牙不痛嘛”→“牙咋了”），避免因二元组交集为 0 跨人跳引旧消息
+    if (kwBonus === 0 && !noise && inter === 0 && (isImmediateSameUser || isQ) && hasSharedContentChar(cleanCand, cleanReply)) {
+      kwBonus = 0.16;
     }
     let lexScore = Math.min(1, overlap * confidence + kwBonus);
     // 中文单核心实词实质回复补强（避免“智齿长得不好还是要拔牙”→“拔牙这事躲不过…”被低重合误杀）
@@ -327,19 +368,18 @@ export function decideQuoteTarget(input: QuoteDecisionInput): QuoteDecision {
     }
 
     let refBonus = 0;
-    const uid = String(cand.userId || '').trim();
     if (uid && atUsers.has(uid)) refBonus += 0.35;
     const nick = String(cand.name || '').trim();
     if (nick.length >= 2 && !GENERIC_NAMES.has(nick.toLowerCase()) && replyLower.includes(nick.toLowerCase())) {
       refBonus += 0.25;
     }
-    const isQ = QUESTION_RE.test(String(cand.text || ''));
     if (isQ && rawReply.trim().length >= 6) refBonus += 0.10;
     const hasMediaOrQuote = realPhoto
       || Boolean(cand.quote?.text)
       || Boolean(cand.forwardText);
     if (hasMediaOrQuote && MEDIA_REF_RE.test(rawReply)) refBonus += 0.10;
     if (isVisionTarget && rawReply.trim().length >= 6) refBonus += 0.42;
+    if (isImmediateSameUser) refBonus += 0.22;
     if (reroutedFromExplicitUserId && !noise && uid && uid === reroutedFromExplicitUserId) refBonus += 0.16;
     if (input.lockedUserId && uid && uid === String(input.lockedUserId)) refBonus += 0.05;
 
@@ -352,6 +392,10 @@ export function decideQuoteTarget(input: QuoteDecisionInput): QuoteDecision {
       contentScore *= 0.15;
       totalScore = (contentScore + recencyBonus) * 0.15;
     } else {
+      const candAt = Number(cand.at) || 0;
+      if (currentAt > 0 && candAt > 0 && (currentAt - candAt) >= 120_000 && uid !== currentUserId) {
+        contentScore *= (currentIsNoise && immediateSameUserId) ? 0.65 : 0.85;
+      }
       totalScore = contentScore + recencyBonus;
     }
 

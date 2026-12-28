@@ -123,3 +123,21 @@ test('Cache 友好：含 <!--qqgm:dynamic--> 的动态追加风格/黑话移入 
   assert.doesNotMatch(r2.system, /DYNAMIC_EXTRA_SLANG/);
   assert.match(r2.user, /DYNAMIC_EXTRA_SLANG/);
 });
+
+test('规则包含中文 @ 主语归属说明', () => {
+  const { system } = buildReplyPrompt(input());
+  assert.match(system, /@B xxx/);
+  assert.match(system, /张冠李戴/);
+});
+
+test('相邻历史消息间隔 >= 2 分钟时插入时间断层分隔线，< 2 分钟不插入', () => {
+  const base = Date.now();
+  const r1 = rec({ id: 'h1', userId: '1', name: '还记得', text: '@无底洞 铂金了', at: base - 240_000 });
+  const r2 = rec({ id: 'h2', userId: '1', name: '还记得', text: '唉', at: base - 239_000 });
+  const r3 = rec({ id: 'h3', userId: '2', name: '喷火龙', text: '@无底洞 牙不痛嘛', at: base - 59_000 });
+  const cur = rec({ id: 'h4', userId: '2', name: '喷火龙', text: '[表情]', at: base - 58_000 });
+  const { user } = buildReplyPrompt(input({ records: [r1, r2, r3, cur], current: cur }));
+  assert.match(user, /--- 间隔 3 分钟（新时段，注意区分发言人与话题）---/);
+  const matches = user.match(/--- 间隔/g) || [];
+  assert.equal(matches.length, 1, '仅在 >= 2 分钟断层处插入一次分隔线');
+});

@@ -310,3 +310,25 @@ test('smart: 中文单核心实词短句（多人群聊）精准引用不再被�
   assert.equal(d.quoteId, 'm2');
   assert.equal(d.reason, 'smart-disambiguate');
 });
+
+test('smart-noise-skip 事故还原: 不跨 3 分钟断层错引别人旧消息，优先保护紧邻同发言人实质句', () => {
+  const t0 = 1_700_000_000_000;
+  const r1 = rec('987377803', '1923043992', '还记得', '@无底洞 铂金了', { at: t0 - 180_000 });
+  const r2 = rec('987377804', '1923043992', '还记得', '唉', { at: t0 - 179_000 });
+  const r3 = rec('987377805', '1923043992', '还记得', '实力', { at: t0 - 177_000 });
+  const r4 = rec('987377806', '2711409279', '喷火龙', '@无底洞 牙不痛嘛', { at: t0 - 1_000 });
+  const r5 = rec('987377807', '2711409279', '喷火龙', '[表情]', {
+    at: t0,
+    images: [{ url: 'http://example.com/e.gif', ref: 'e.gif', sticker: true }],
+  });
+  const d = decideQuoteTarget({
+    mode: 'smart',
+    replyText: '牙咋了，一边牙疼一边冲铂金是吧',
+    records: [r1, r2, r3, r4, r5],
+    current: r5,
+    lockedUserId: '2711409279',
+  });
+  assert.equal(d.shouldQuote, true);
+  assert.equal(d.quoteId, '987377806');
+  assert.equal(d.reason, 'smart-noise-skip');
+});
