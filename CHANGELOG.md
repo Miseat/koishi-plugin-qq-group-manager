@@ -2,6 +2,40 @@
 
 本文件记录所有值得注意的变更。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 2.1.1
+
+正式版（收口实验版 `2.1.1-1 ~ 2.1.1-3`，closes #19, #20, #21, #22）。
+
+### 新增
+- **智能相关性引用模式 `aiQuoteReplyMode: 'smart'`（设为新默认，`src/ai/reply-target.ts`、`src/ai/engine.ts`、`src/index.ts`，#19）**：
+  - 新增纯函数 `decideQuoteTarget()`：模型显式指定的 `<reply to="#索引">` / `reply_to_message_id`（需为真实存在且非伪造 ID）优先；未显式指定时，按有效词元重合、关键词命中、`@`/昵称呼应、问句特征与噪音降权打分（0 额外 Token、0 额外延迟），智能决定是否挂引用以及精准引用哪一句。
+  - `always` 模式升级为优先引用内容相关性最高的非噪音消息；保留 `never` 与 `random` 向后兼容。
+  - `service.sendReply()` 新增 `noQuote: true` 标记，并在 `ai-reply` / `ai.reply.sent` 中记录 `quoteReason`。
+
+### 优化
+- **攒批目标锁定按连续活跃时间段与黑盒双时间限制（`src/ai/topic-cache.ts`、`src/ai/burst.ts`、`src/ai/engine.ts`，#20）**：
+  - 锁定窗口升级为回看上限 `45s` + 相邻断层阈值 `15s` + 最大扫描 `20` 条，频次、话题匹配、文本相似度及引用/`@` 互动中心度均乘以时间衰减权重（半衰期 `15s`），并新增紧凑连发节奏加分与超断层新鲜度衰减。
+  - 内置硬 TTL `10s` 与被锁人静默失锁超时 `6s`（超时自动释锁或基于最新连续活跃段平滑改锁 `relocked`），`flush()` 时兜底清理过期锁定；全黑盒实现，不向 WebUI 暴露新增调节项。
+- **明确中文 `@` 主语归属规则与时间断层分隔（`src/ai/prompt.ts`，#22）**：
+  - 在静态 `RULE_LINES` 中新增中文 `A: @B xxx` 动作主语归属规则，防止跨人跨时段张冠李戴缝合语境。
+  - 相邻历史消息间隔 ≥ 2 分钟时自动插入时间断层分隔线，并收紧 `burstContext` 攒批语境提示聚焦本轮连续发言。
+- **统一引用与 `send_message` 提示词（`src/ai/prompt.ts`、`src/ai/tools/qq-actions.ts`，#21）**：
+  - 移除「默认只回应【当前消息】」旧诱导，明确禁止引用末尾纯 `[表情]`/水句；`preferSendMessageTool === true` 时统一 `system` 与 `user` 提示词为优先调用 `send_message` 主工具发言。
+
+### 修复
+- **修复 `send_message` 省略引用时被底层按 50% 概率强塞引用的 Bug（`src/service.js`、`src/ai/engine.ts`，#19）**：`service.sendReply()` 默认模式切为 `'smart'`，两条发言出口统一接入 `decideQuoteTarget()`。
+- **拦截显式引用纯表情包并补强看图/短句引用（`src/ai/reply-target.ts`、`src/ai/engine.ts`，#21）**：
+  - 区分真实照片（`sticker !== true`）与 QQ 表情包/贴纸（`sticker: true`）；即使模型显式指向纯表情包/噪音（且回复未点评表情包本身），也会拦截并自动回溯同人或近窗相关性最高的实质消息（`smart-explicit-rerouted`），找不到则不挂引用。
+  - 引擎新增 `collectImagesWithSources()` 透传 `visionImageRecordIds`，看图点评精准引用原图（`smart-vision-photo`）；为被虚词包夹的中文单核心实词回复补充二元组权重。
+- **防止 `smart-noise-skip` 引用回溯跨人跨时段错引（`src/ai/reply-target.ts`，#22）**：末尾为纯表情/噪音时，对紧邻（≤ 30s）同发言人实质句给予 `+0.22` 保护加成；新增单字实义词兜底（`hasSharedContentChar`）；对跨时间断层（≥ 2 分钟）异人旧消息施加衰减折扣（`0.65` / `0.85`）。
+
+### 兼容性
+- 100% 向后兼容 `2.1.0`，无破坏性 Schema 变更；旧配置中若已显式保存 `aiQuoteReplyMode: random` 会保留原值，可按需在 WebUI「AI 模型与人设 → 回复时是否引用消息」切换为 `smart`。
+- 回滚可执行 `git checkout v2.1.0` 或重装 `@nestim/koishi-plugin-qq-group-manager@2.1.0`。
+
+### 测试
+- `npm run build` 零报错；全量 `npm test` 355/355 通过。
+
 ## 2.1.1-3（实验预发布）
 
 > 实验分支 `exp/v2.1.1` 第三次服务器验收版本（refs #22），未发布 npm、未合并 `master`；可按 tag `v2.1.1-3` 回滚。
