@@ -93,3 +93,26 @@ test('显式指定 quoteId 时，即使 never 模式也引用目标消息', asyn
   assert.match(sent[0], /quote/);
   assert.match(sent[0], /target-mid/);
 });
+
+test('smart 默认模式：未传 quoteId 不盲引，传入 quoteId 精准引用，random 模式支持 noQuote', async () => {
+  const smartService = new QQGroupManagerService(new Context(), config());
+  const plainSent = [];
+  await smartService.sendReply(makeSession(plainSent), '确实不错');
+  assert.equal(plainSent.length, 1);
+  assert.doesNotMatch(plainSent[0], /quote/);
+
+  const explicitSent = [];
+  await smartService.sendReply(makeSession(explicitSent), '对的，九点开会', { quoteId: 'q-100' });
+  assert.equal(explicitSent.length, 1);
+  assert.match(explicitSent[0], /quote/);
+  assert.match(explicitSent[0], /q-100/);
+
+  const randomService = new QQGroupManagerService(new Context(), config({
+    aiQuoteReplyMode: 'random',
+    aiQuoteReplyProbability: 1,
+  }));
+  const noQuoteSent = [];
+  await randomService.sendReply(makeSession(noQuoteSent), '笑死', { noQuote: true });
+  assert.equal(noQuoteSent.length, 1);
+  assert.doesNotMatch(noQuoteSent[0], /quote/);
+});

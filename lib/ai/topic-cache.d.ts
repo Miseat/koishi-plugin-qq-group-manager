@@ -84,6 +84,11 @@ export declare class EphemeralTopicCache {
     }): ExportedTopicCluster[];
     clear(groupKey?: string): void;
 }
+/** 黑盒默认参数：连续活跃时间段回看上限、断层阈值、时间衰减半衰期、最大扫描条数 */
+export declare const DEFAULT_BURST_LOOKBACK_MS = 45000;
+export declare const DEFAULT_BURST_GAP_MS = 15000;
+export declare const DEFAULT_BURST_HALF_LIFE_MS = 15000;
+export declare const DEFAULT_BURST_MAX_SCAN = 20;
 export interface BurstTargetInput {
     records: ChatRecord[];
     triggerRecord: ChatRecord;
@@ -92,6 +97,8 @@ export interface BurstTargetInput {
     tagTopicOf?: (record: ChatRecord) => string;
     now: number;
     windowMs?: number;
+    maxGapMs?: number;
+    halfLifeMs?: number;
     maxScan?: number;
 }
 export interface BurstTargetResult {
@@ -101,10 +108,13 @@ export interface BurstTargetResult {
     topicName: string;
     anchorTexts: string[];
     score: number;
+    lastActiveAt?: number;
+    segmentCount?: number;
 }
 /**
- * 触发主动攒批瞬间，回看短窗并结合三项信号锁定主发言人：
- * 1) 发言频次/连发密度；2) 话题相关性；3) 被引用/@ 中心度 + 时间近度。
+ * 触发主动攒批瞬间（或失锁重选时），按「连续活跃时间段」划定候选池，
+ * 并以时间相关性主导打分锁定主发言人：
+ * 1) 时间加权频次；2) 时间加权话题/文本相关性；3) 紧凑连发节奏；4) 时间加权被引用/@ 中心度。
  */
 export declare function selectBurstTarget(input: BurstTargetInput): BurstTargetResult;
 export interface ExtendBurstInput {

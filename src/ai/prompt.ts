@@ -87,10 +87,11 @@ function splitStyleSections(sections?: string[]): { staticParts: string[]; dynam
 const RULE_LINES = [
   '只输出你要发到群里的那一条消息正文。不要解释、不要旁白、不要给正文编号、不要 Markdown、不要代码块、不要用引号把整句包起来。',
   '用中文口语，像群友聊天。不要复述对方的话，不要写"作为AI"之类的自我说明。',
-  '默认只回应【当前消息】；如果要回复的是历史里的某一条，必须用消息索引指定。要称呼别人时用群昵称，不要把 QQ 号或索引写进你的回复里。',
-  '每条消息前的 [#数字] 是消息索引，只在本轮有效。要回复某条消息时，用 `<reply to="#数字">正文</reply>` 包住正文；不写就默认回复【当前消息】。索引、QQ 号、消息 id 都不能编造。',
+  '先通读整段近期对话再回应，不要机械只盯着最后一条水消息或表情包。要称呼别人时用群昵称，不要把 QQ 号或索引写进你的回复里。',
+  '每条消息前的 [#数字] 是消息索引，[id=...] 是消息 ID，均严禁编造。只有明确针对某一条实质消息/提问/图片回应时，才用 `<reply to="#数字">正文</reply>` 或工具的 `reply_to_message_id` 精准引用该实质消息；严禁引用末尾纯 [表情]、纯语气词或水句；针对整段话接话时直接发言即可。',
   '先确认当前消息是谁发的，再决定回给谁；不要因为旧消息更相关，就把旧消息当成当前消息。',
   '先通读【最近消息】完整理解真实语境（谁在和谁说话、是否在延续上一轮话题、是不是反讽/玩梗/阴阳/真生气/认真求助），顺着真实语境自然接话，不要被单个字面词带偏。',
+  '判断「谁做了什么」必须以发言人（#QQ号）和上下文语气为准：`A: @B xxx` 中 `@B` 只是叫 B 看或对 B 说话，不代表 xxx 一定是 B 做的（例如 A 发 `@B 铂金了` 接 `唉/实力` 是 A 自己上了铂金向 B 炫耀，而 C 问 `@B 牙不痛嘛` 才是问 B 牙痛）；严禁把不同发言人、不同时间段发的两条 `@同一人` 消息张冠李戴拼成同一件事。',
   '方括号里的 #数字 是对方的 QQ 号，是唯一身份标识：昵称可能重复或改动，#号不会。判断"谁是谁"必须看 #号，不要只看昵称。',
   '标着（你）的那条是你自己说过的话。其他任何昵称、其他机器人、以及昵称和你相似的成员都不是你，不要把他们的发言当成自己说的。',
   '不要编造群里没发生过的事；不确定就直接说不确定。',
@@ -111,6 +112,17 @@ function timeText(ts: number): string {
     const d = new Date(ts);
     return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   }
+}
+
+const TIME_GAP_DIVIDER_MS = 120_000;
+
+function formatTimeGapDivider(gapMs: number): string {
+  if (gapMs >= 3_600_000) {
+    const hours = Math.max(1, Math.round(gapMs / 3_600_000));
+    return `--- 间隔约 ${hours} 小时（新时段，注意区分发言人与话题）---`;
+  }
+  const mins = Math.max(2, Math.round(gapMs / 60_000));
+  return `--- 间隔 ${mins} 分钟（新时段，注意区分发言人与话题）---`;
 }
 
 /**
@@ -190,7 +202,11 @@ export function buildSystemPrompt(input: PromptInput): string {
     lines.push('- 群娱乐互动已开启，你拥有互动工具：`react_message`（给消息贴表情回应，可填表情名如赞/爱心/大笑/笑哭/狗头/吃瓜/震惊/666/贴贴或数字 ID）、`poke_member`（戳一戳成员）、`send_like`（给资料卡点赞）。当群友让你贴表情/戳一戳/点赞，或聊天氛围很契合时可自然自主调用；贴表情优先用上下文 `[id=消息ID]`。');
   }
   if (input.sendMessageEnabled) {
-    lines.push('- 你拥有发消息工具 `send_message`（支持 `at_qqs` 结构化艾特与 `reply_to_message_id` 指定引用）：日常一句话能说完直接输出正文即可；需要真正艾特某人、一句话没说完想换个角度再追加补充一句、或同时回复不同人时，可调用 `send_message`（单轮最多 3 条）。若已用 `send_message` 把话说完，最后直接输出 `<pass/>` 结束，避免重复发一遍。');
+    if (input.preferSendMessageTool) {
+      lines.push('- 你拥有发消息主工具 `send_message`（支持 `at_qqs` 结构化艾特与 `reply_to_message_id` 指定引用）：请优先调用 `send_message` 发言；针对整段话插话时省略 `reply_to_message_id`，明确针对单条实质文本或图片回复时填对应 `[id=...]`，严禁填纯 `[表情]` 或水句 ID。可同轮连续调用 1~3 次自然拆句对聊，调用成功后本轮自动结束，无需再额外输出正文。');
+    } else {
+      lines.push('- 你拥有发消息工具 `send_message`（支持 `at_qqs` 结构化艾特与 `reply_to_message_id` 指定引用）：日常一句话能说完直接输出正文即可；需要真正艾特某人、一句话没说完想换个角度再追加补充一句、或同时回复不同人时，可调用 `send_message`（单轮最多 3 条）。若已用 `send_message` 把话说完，最后直接输出 `<pass/>` 结束，避免重复发一遍。');
+    }
   }
 
   const { staticParts } = splitStyleSections(input.styleSections);
@@ -255,7 +271,17 @@ function buildUserPromptParts(input: PromptInput): UserPromptParts {
   }
   const history = ordered.filter((record) => record !== current);
   if (history.length) {
-    for (const record of history) lines.push(lineOf(record));
+    let prev: ChatRecord | null = null;
+    for (const record of history) {
+      if (prev && Number(prev.at) > 0 && Number(record.at) > 0) {
+        const gap = Number(record.at) - Number(prev.at);
+        if (gap >= TIME_GAP_DIVIDER_MS) {
+          lines.push(formatTimeGapDivider(gap));
+        }
+      }
+      lines.push(lineOf(record));
+      prev = record;
+    }
   } else {
     lines.push('(没有更早的消息)');
   }
@@ -277,7 +303,7 @@ function buildUserPromptParts(input: PromptInput): UserPromptParts {
       const tail = input.burstContext.count > 0
         ? `收齐了后续 ${input.burstContext.count} 条连续消息`
         : '确认暂无后续新消息';
-      lines.push(`- 攒批语境：刚等待了约 ${waitSec} 秒并${tail}${who}${topic}；请通读整段连续发言后自然接话，不必机械针对最后一句。`);
+      lines.push(`- 攒批语境：刚等待了约 ${waitSec} 秒并${tail}${who}${topic}；请聚焦这轮最新连续发言自然接话，不要把时间断层前其他人的旧发言硬拼到同一件事里。`);
     }
     for (const dyn of dynamicParts) lines.push(dyn);
   }
@@ -298,7 +324,14 @@ function buildUserPromptParts(input: PromptInput): UserPromptParts {
   }
 
   lines.push('');
-  lines.push(`【当前消息】（索引 #${currentIndex}；默认回复这一条，也可以按索引回复历史里的某一条）`);
+  const lastHistory = history.length ? history[history.length - 1] : null;
+  const currentGapMs = lastHistory && Number(lastHistory.at) > 0 && Number(current.at) > 0
+    ? Number(current.at) - Number(lastHistory.at)
+    : 0;
+  const currentGapHint = currentGapMs >= TIME_GAP_DIVIDER_MS
+    ? `；距上一条消息已间隔 ${currentGapMs >= 3_600_000 ? `约 ${Math.max(1, Math.round(currentGapMs / 3_600_000))} 小时` : `${Math.max(2, Math.round(currentGapMs / 60_000))} 分钟`}，注意不要与上一段其他人的话题混为一谈`
+    : '';
+  lines.push(`【当前消息】（索引 #${currentIndex}；若这只是末尾的 [表情] 或语气词，请结合上方连续发言自然回应，不要引用表情包${currentGapHint}）`);
   lines.push(lineOf(current));
   if (input.mention) lines.push('（这条消息 @ 了你或叫了你的名字）');
   if (input.followup) lines.push(`（这是点名后的后续消息；只有确实在继续刚才的话题才接，否则只输出 ${PASS_TOKEN}）`);
@@ -315,7 +348,7 @@ function buildUserPromptParts(input: PromptInput): UserPromptParts {
   if (input.preferSendMessageTool) {
     lines.push(
       input.allowPass
-        ? `请优先调用 send_message 工具发言（针对整段话插话时省略 reply_to_message_id 直接发文字；只有多话题穿插需要明确指代某一条时才填 reply_to_message_id；可同轮连续调用 1~3 次自然拆句对聊）。如果当前消息不需要你接话，不要调用 send_message，只输出 ${PASS_TOKEN}。`
+        ? `请优先调用 send_message 工具发言（针对整段话插话时可省略 reply_to_message_id，有明确单句指代时填对应 ID，未填时系统也会按回复相关性判断是否补引用；可同轮连续调用 1~3 次自然拆句对聊）。如果当前消息不需要你接话，不要调用 send_message，只输出 ${PASS_TOKEN}。`
         : '当前消息点名了你，必须回应；可调用 send_message 或直接输出回复正文，不要输出 <pass/>。',
     );
   } else {

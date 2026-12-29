@@ -333,6 +333,12 @@ export class EphemeralTopicCache {
   }
 }
 
+/** 黑盒默认参数：连续活跃时间段回看上限、断层阈值、时间衰减半衰期、最大扫描条数 */
+export const DEFAULT_BURST_LOOKBACK_MS = 45_000;
+export const DEFAULT_BURST_GAP_MS = 15_000;
+export const DEFAULT_BURST_HALF_LIFE_MS = 15_000;
+export const DEFAULT_BURST_MAX_SCAN = 20;
+
 export interface BurstTargetInput {
   records: ChatRecord[];
   triggerRecord: ChatRecord;
@@ -341,6 +347,8 @@ export interface BurstTargetInput {
   tagTopicOf?: (record: ChatRecord) => string;
   now: number;
   windowMs?: number;
+  maxGapMs?: number;
+  halfLifeMs?: number;
   maxScan?: number;
 }
 
@@ -351,26 +359,68 @@ export interface BurstTargetResult {
   topicName: string;
   anchorTexts: string[];
   score: number;
+  lastActiveAt?: number;
+  segmentCount?: number;
 }
 
 /**
- * 触发主动攒批瞬间，回看短窗并结合三项信号锁定主发言人：
- * 1) 发言频次/连发密度；2) 话题相关性；3) 被引用/@ 中心度 + 时间近度。
+ * 触发主动攒批瞬间（或失锁重选时），按「连续活跃时间段」划定候选池，
+ * 并以时间相关性主导打分锁定主发言人：
+ * 1) 时间加权频次；2) 时间加权话题/文本相关性；3) 紧凑连发节奏；4) 时间加权被引用/@ 中心度。
  */
 export function selectBurstTarget(input: BurstTargetInput): BurstTargetResult {
-  const windowMs = Math.max(5_000, Number(input.windowMs ?? 60_000));
-  const maxScan = Math.max(1, Number(input.maxScan ?? 8));
+  const windowMs = Math.max(5_000, Number(input.windowMs ?? DEFAULT_BURST_LOOKBACK_MS));
+  const maxGapMs = Math.max(2_000, Number(input.maxGapMs ?? DEFAULT_BURST_GAP_MS));
+  const halfLifeMs = Math.max(2_000, Number(input.halfLifeMs ?? DEFAULT_BURST_HALF_LIFE_MS));
+  const maxScan = Math.max(1, Number(input.maxScan ?? DEFAULT_BURST_MAX_SCAN));
   const now = Number(input.now) || Date.now();
   const trigger = input.triggerRecord;
+  const triggerAt = Number(trigger.at) || now;
   const triggerTopic = String(input.topicId || 'misc');
 
-  const recent = (input.records || [])
-    .filter((r) => r && !r.self && !r.command && (now - (Number(r.at) || now)) <= windowMs)
-    .slice(-maxScan);
-  const pool = recent.length ? recent : [trigger];
+  // 1) 过滤有效人类消息并按时间升序排列
+  const inWindow = (input.records || [])
+    .filter((r) => {
+      if (!r || r.self || r.command) return false;
+      const rAt = Number(r.at) || now;
+      return (now - rAt) <= windowMs && rAt <= now + 5_000;
+    })
+    .sort((a, b) => (Number(a.at) || now) - (Number(b.at) || now));
 
+  // 2) 从最新消息往回切分连续活跃时间段（遇相邻间隔 > maxGapMs 立即截断旧轮）
+  const segmentRev: ChatRecord[] = [];
+  if (inWindow.length) {
+    const newest = inWindow[inWindow.length - 1];
+    const newestAt = Number(newest.at) || now;
+    if ((now - newestAt) <= maxGapMs) {
+      let prevIncludedAt = newestAt;
+      for (let i = inWindow.length - 1; i >= 0 && segmentRev.length < maxScan; i -= 1) {
+        const cur = inWindow[i];
+        const curAt = Number(cur.at) || now;
+        if (segmentRev.length > 0 && (prevIncludedAt - curAt) > maxGapMs) {
+          break;
+        }
+        segmentRev.push(cur);
+        prevIncludedAt = curAt;
+      }
+    }
+  }
+
+  let pool = segmentRev.reverse();
+  if (!pool.length) {
+    pool = [trigger];
+  } else {
+    const triggerInPool = pool.some((r) => r === trigger || (Boolean(trigger.id) && r.id === trigger.id));
+    if (!triggerInPool && (now - triggerAt) <= windowMs && (now - triggerAt) <= maxGapMs) {
+      pool.push(trigger);
+      pool.sort((a, b) => (Number(a.at) || now) - (Number(b.at) || now));
+    }
+  }
+
+  // 3) 时间相关性主导打分
   const scores = new Map<string, number>();
   const names = new Map<string, string>();
+  const lastAtByUser = new Map<string, number>();
   const addScore = (userId: string, delta: number, name?: string) => {
     const uid = String(userId || '');
     if (!uid) return;
@@ -381,34 +431,66 @@ export function selectBurstTarget(input: BurstTargetInput): BurstTargetResult {
   for (const r of pool) {
     const uid = String(r.userId || '');
     if (!uid) continue;
-    // 1) 发言频次
-    addScore(uid, 2.0, r.name);
-    // 2) 话题相关性
+    const rAt = Number(r.at) || now;
+    const age = Math.max(0, now - rAt);
+    const timeWeight = Math.exp(-age / halfLifeMs);
+
+    // 1) 时间加权频次
+    addScore(uid, 2.0 * timeWeight, r.name);
+
+    // 2) 时间加权话题相关性
     const rTopic = input.tagTopicOf ? String(input.tagTopicOf(r) || 'misc') : 'misc';
     if (triggerTopic !== 'misc' && rTopic === triggerTopic) {
-      addScore(uid, 3.0);
+      addScore(uid, 3.0 * timeWeight);
     }
-    addScore(uid, textSimilarity(r.text || '', trigger.text || '') * 6.0);
-    // 3) 时间近度
-    const age = Math.max(0, now - (Number(r.at) || now));
-    addScore(uid, 2.0 * Math.exp(-age / 25_000));
-    // 4) 互动中心度（被他人引用或 @）
+    addScore(uid, textSimilarity(r.text || '', trigger.text || '') * 5.0 * timeWeight);
+
+    // 3) 连续发言节奏（连贯度）
+    if (lastAtByUser.has(uid)) {
+      const delta = Math.max(0, rAt - (lastAtByUser.get(uid) ?? rAt));
+      if (delta <= 8_000) {
+        addScore(uid, 1.6 * Math.exp(-delta / 6_000) * timeWeight);
+      }
+    }
+    lastAtByUser.set(uid, Math.max(lastAtByUser.get(uid) ?? 0, rAt));
+
+    // 4) 时间加权互动中心度（被他人引用或 @）
     const quotedUid = String(r.quote?.userId || '');
     if (quotedUid && quotedUid !== uid && scores.has(quotedUid)) {
-      addScore(quotedUid, 2.5);
+      addScore(quotedUid, 2.2 * timeWeight);
     }
     for (const m of r.mentions || []) {
       const mUid = String(m || '');
-      if (mUid && mUid !== uid && scores.has(mUid)) addScore(mUid, 2.0);
+      if (mUid && mUid !== uid && scores.has(mUid)) addScore(mUid, 1.8 * timeWeight);
+    }
+  }
+
+  // 新鲜度衰减校正：超出断层阈值仍未再发言的候选人大幅降权
+  for (const [uid, sc] of scores.entries()) {
+    const lastAt = lastAtByUser.get(uid) ?? 0;
+    if ((now - lastAt) > maxGapMs) {
+      scores.set(uid, sc * 0.35);
     }
   }
 
   let lockedUserId = String(trigger.userId || '');
   let bestScore = scores.get(lockedUserId) ?? -1;
+  let bestLastAt = lastAtByUser.get(lockedUserId) ?? triggerAt;
+  const triggerUid = String(trigger.userId || '');
+
   for (const [uid, sc] of scores.entries()) {
-    if (sc > bestScore) {
+    const uLastAt = lastAtByUser.get(uid) ?? 0;
+    const diff = sc - bestScore;
+    if (diff > 1e-6) {
       bestScore = sc;
+      bestLastAt = uLastAt;
       lockedUserId = uid;
+    } else if (Math.abs(diff) <= 1e-6) {
+      if (uLastAt > bestLastAt || (uLastAt === bestLastAt && uid === triggerUid)) {
+        bestScore = sc;
+        bestLastAt = uLastAt;
+        lockedUserId = uid;
+      }
     }
   }
   const lockedUserName = names.get(lockedUserId) || trigger.name || lockedUserId;
@@ -431,6 +513,8 @@ export function selectBurstTarget(input: BurstTargetInput): BurstTargetResult {
     topicName: String(input.topicName || '杂聊'),
     anchorTexts,
     score: Math.max(0, bestScore),
+    lastActiveAt: lastAtByUser.get(lockedUserId) ?? triggerAt,
+    segmentCount: pool.length,
   };
 }
 

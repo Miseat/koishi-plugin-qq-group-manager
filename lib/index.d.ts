@@ -189,7 +189,7 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     aiTemperature: Schema<number, number>;
     aiMaxOutputTokens: Schema<number, number>;
     aiMaxReplyChars: Schema<number, number>;
-    aiQuoteReplyMode: Schema<"random" | "always" | "never", "random" | "always" | "never">;
+    aiQuoteReplyMode: Schema<"random" | "smart" | "always" | "never", "random" | "smart" | "always" | "never">;
     aiQuoteReplyProbability: Schema<number, number>;
     aiRequestTimeoutSeconds: Schema<number, number>;
 }> | Schemastery.ObjectS<{
@@ -400,7 +400,7 @@ export declare const Config: Schema<Schemastery.ObjectS<{
     aiTemperature: number;
     aiMaxOutputTokens: number;
     aiMaxReplyChars: number;
-    aiQuoteReplyMode: "random" | "always" | "never";
+    aiQuoteReplyMode: "random" | "smart" | "always" | "never";
     aiQuoteReplyProbability: number;
     aiRequestTimeoutSeconds: number;
 } & {

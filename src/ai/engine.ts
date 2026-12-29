@@ -41,7 +41,7 @@ import { NameResolver, MemberIdentity } from '../core/names';
 import { parseCardPayload, renderMessage, RenderedImage, RenderedQuote, truncate } from '../core/text';
 import { findGroupRule } from '../core/group-rule';
 import { AiHookRegistry, AiHookContext } from './hooks';
-import { parseReplyTarget, resolveReplyTarget } from './reply-target';
+import { parseReplyTarget, resolveReplyTarget, decideQuoteTarget, type QuoteReplyMode } from './reply-target';
 import {
   buildSearchQuery,
   fetchWebSearch,
@@ -84,7 +84,7 @@ export interface AiHost {
   extractImages(session: any): RenderedImage[];
   fetchQuotedImages?(session: any, quote: any): Promise<RenderedImage[]>;
   resolveImage(ref: string, session: any): Promise<string>;
-  sendReply(session: any, text: string, options?: { quoteId?: string; allowAtAll?: boolean }): Promise<void>;
+  sendReply(session: any, text: string, options?: { quoteId?: string; allowAtAll?: boolean; noQuote?: boolean }): Promise<void>;
   /** 发送系统提示（不引用、不进入 AI 上下文），用于冷却提示等 */
   sendNotice?(session: any, text: string): Promise<void>;
   /** 写入一条记忆（管理员/主人受控 save_memory 工具使用） */
@@ -1520,18 +1520,42 @@ export class AiEngine {
       }, session);
     }
 
-    // 主动攒批等待中：非 @ 消息走目标锁定续期判定，不重复触发 decideTrigger
+    // 主动攒批等待中：非 @ 消息走目标锁定续期判定（含黑盒失锁/改锁），不重复触发 decideTrigger
     if (!mention && this.burstCoordinator.has(key)) {
       const res = this.burstCoordinator.onIncoming(key, {
         record,
         session,
         recordTopicId: resolveTopicId(record),
+        relock: () => {
+          const curTopicId = resolveTopicId(record);
+          const eph = this.topicCache.matchSlot(key, record, this.now(), ttlMs);
+          const cachedAnchors = this.memoryAnchorsCache.get(key)?.blocks || [];
+          const memMatch = cachedAnchors.length ? matchMemory(record.text, cachedAnchors) : null;
+          const curTopicName = memMatch ? memMatch.anchor.category : (eph ? eph.name : '杂聊');
+          const nextTarget = selectBurstTarget({
+            records: state.records,
+            triggerRecord: record,
+            topicId: curTopicId,
+            topicName: curTopicName,
+            tagTopicOf: resolveTopicId,
+            now: this.now(),
+          });
+          return {
+            lockedUserId: nextTarget.lockedUserId,
+            lockedUserName: nextTarget.lockedUserName,
+            topicId: nextTarget.topicId,
+            topicName: nextTarget.topicName,
+            anchorTexts: nextTarget.anchorTexts,
+          };
+        },
       });
       this.log('ai-burst', {
         event: res.action,
         reason: res.action === 'none' ? undefined : res.reason,
         nextWaitMs: res.action === 'extended' ? res.nextWaitMs : undefined,
         burstCount: res.action === 'extended' || res.action === 'flushed' ? res.burstMessages : undefined,
+        lockEvent: res.action !== 'none' ? res.lockEvent : undefined,
+        lockedUser: res.action !== 'none' && res.lockEvent ? (res.lockedUserId || '') : undefined,
       }, session);
       return;
     }
@@ -1832,6 +1856,7 @@ export class AiEngine {
       const executedTraces: ToolTraceEntry[] = [];
       const preferSendMessageTool = Boolean(fromBurst && this.setting(session, 'aiPreferSendMessageTool') !== false);
       const sendMessageEnabled = !budget.degraded && (preferSendMessageTool || commonTools.length > 0 || adminTools.length > 0);
+      let visionImageRecordIds: string[] = [];
       const sendMessageHandle = sendMessageEnabled
         ? createSendMessageTool({
           allowAtAll: isAdmin,
@@ -1852,12 +1877,47 @@ export class AiEngine {
             if (filteredPart == null) return { ok: false, error: '消息被输出过滤器拦截' };
             const finalPart = clipReply(filteredPart, this.maxReplyChars);
             if (!finalPart) return { ok: false, error: '裁剪后正文为空' };
+            const quoteMode = (['smart', 'always', 'never', 'random'].includes(String(this.config.aiQuoteReplyMode || ''))
+              ? String(this.config.aiQuoteReplyMode)
+              : 'smart') as QuoteReplyMode;
+            let explicitRecord: ChatRecord | null = null;
+            if (msgQuoteId) {
+              const found = state.records.find((r) => !r.self && !r.command && String(r.id || '') === msgQuoteId);
+              if (found) explicitRecord = found;
+              else this.log('ai-reply-target', { ok: false, messageId: msgQuoteId, reason: 'unknown-message-id', viaTool: true }, session);
+            }
+            const qDec = decideQuoteTarget({
+              mode: quoteMode,
+              replyText: finalPart,
+              records: state.records,
+              current: record,
+              explicitRecord,
+              viaTool: true,
+              lockedUserId: burstPayload?.lockedUserId,
+              mention,
+              visionImageRecordIds,
+            });
             const partId = `self-${this.now()}-${Math.random().toString(36).slice(2, 6)}`;
-            this.recordSelf(session, finalPart, partId);
+            const partQuote: RenderedQuote | undefined = qDec.shouldQuote && qDec.target && qDec.target.id !== record.id
+              ? {
+                id: String(qDec.target.id || ''),
+                userId: String(qDec.target.userId || ''),
+                name: String(qDec.target.name || record.name || ''),
+                text: String(qDec.target.text || '').slice(0, 200),
+                images: [],
+              }
+              : undefined;
+            this.recordSelf(session, finalPart, partId, partQuote);
             const sendStartedAt = this.now();
             try {
-              const sendOpts = (msgQuoteId || msgAllowAtAll)
-                ? { ...(msgQuoteId ? { quoteId: msgQuoteId } : {}), ...(msgAllowAtAll ? { allowAtAll: true } : {}) }
+              const forceNoQuote = !qDec.shouldQuote && quoteMode === 'random';
+              const finalQuoteId = qDec.shouldQuote ? qDec.quoteId : '';
+              const sendOpts = (finalQuoteId || msgAllowAtAll || forceNoQuote)
+                ? {
+                  ...(finalQuoteId ? { quoteId: finalQuoteId } : {}),
+                  ...(msgAllowAtAll ? { allowAtAll: true } : {}),
+                  ...(forceNoQuote ? { noQuote: true } : {}),
+                }
                 : undefined;
               await this.host.sendReply(session, finalPart, sendOpts);
               const sentAt = this.now();
@@ -1865,8 +1925,9 @@ export class AiEngine {
                 traceId,
                 groupId: String(session.guildId),
                 ok: true,
-                replyTo: msgQuoteId || '',
-                replyTarget: msgQuoteId ? 'explicit' : 'direct',
+                replyTo: finalQuoteId || String(qDec.target?.id || ''),
+                replyTarget: qDec.reason === 'explicit' ? 'explicit' : (finalQuoteId ? 'smart' : 'direct'),
+                quoteReason: qDec.reason,
                 sendMs: sentAt - sendStartedAt,
                 e2eMs: sentAt - startedAt,
                 humanDelayMs: 0,
@@ -1925,7 +1986,9 @@ export class AiEngine {
         this.host.logger.info(`[ai-debug] system=${prompt.system}\n[ai-debug] user=${prompt.user}`);
       }
 
-      const images = await this.collectImages(session, record, state);
+      const visionBundle = await this.collectImagesWithSources(session, record, state);
+      const images = visionBundle.images;
+      visionImageRecordIds = visionBundle.photoRecordIds;
       const searchTools: ToolDefinition[] = effectiveSearchToolsEnabled ? this.buildSearchTools(session) : [];
       const allTools: ToolDefinition[] = [
         ...searchTools,
@@ -2222,29 +2285,49 @@ export class AiEngine {
         return;
       }
 
+      const quoteMode = (['smart', 'always', 'never', 'random'].includes(String(this.config.aiQuoteReplyMode || ''))
+        ? String(this.config.aiQuoteReplyMode)
+        : 'smart') as QuoteReplyMode;
+      const qDec = decideQuoteTarget({
+        mode: quoteMode,
+        replyText: finalText,
+        records: state.records,
+        current: record,
+        explicitRecord: targetExplicit ? targetRecord : null,
+        viaTool: false,
+        lockedUserId: burstPayload?.lockedUserId,
+        mention,
+        visionImageRecordIds: result.degradedToText ? [] : visionImageRecordIds,
+      });
+      const effectiveTarget = qDec.target || targetRecord;
+      const quoteId = qDec.shouldQuote ? qDec.quoteId : '';
+      const replyTargetLabel = qDec.reason === 'explicit'
+        ? 'explicit'
+        : (quoteId ? 'smart' : 'current');
+
       const renderedAt = this.now();
       this.emit('ai.reply.rendered', {
         traceId,
         groupId: String(session.guildId),
         chars: finalText.length,
-        replyTo: String(targetRecord.id || ''),
-        replyTarget: targetExplicit ? 'explicit' : 'current',
+        replyTo: String(effectiveTarget.id || ''),
+        replyTarget: replyTargetLabel,
+        quoteReason: qDec.reason,
         at: renderedAt,
         renderedMs: Math.max(0, renderedAt - renderStartedAt),
         totalMs: renderedAt - startedAt,
       });
       const selfId = `self-${this.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      // 只有回复历史里的另一条时才写入引用，避免每条自身发言都重复当前消息
-      const quote: RenderedQuote | undefined = targetRecord && targetRecord.id !== record.id
+      // 只有实际引用或回复历史里的另一条时才写入引用，避免每条自身发言都重复当前消息
+      const quote: RenderedQuote | undefined = qDec.shouldQuote && effectiveTarget && effectiveTarget.id !== record.id
         ? {
-          id: String(targetRecord.id || ''),
-          userId: String(targetRecord.userId || ''),
-          name: String(targetRecord.name || record.name || ''),
-          text: String(targetRecord.text || '').slice(0, 200),
+          id: String(effectiveTarget.id || ''),
+          userId: String(effectiveTarget.userId || ''),
+          name: String(effectiveTarget.name || record.name || ''),
+          text: String(effectiveTarget.text || '').slice(0, 200),
           images: [],
         }
         : undefined;
-      const quoteId = targetExplicit && targetRecord.id ? String(targetRecord.id) : '';
       // 拟人延迟（黑盒）：攒批触发已完成前置等待，不再叠加旧版 2–6 秒拟人延迟；
       // 非攒批路径从收到消息算起，总回复时长落在 2–6 秒（已耗费的模型/渲染时间会抵扣）。
       const humanDelayMs = fromBurst
@@ -2277,8 +2360,9 @@ export class AiEngine {
           traceId,
           groupId: String(session.guildId),
           ok: !sendError,
-          replyTo: String(targetRecord.id || ''),
-          replyTarget: targetExplicit ? 'explicit' : 'current',
+          replyTo: String(effectiveTarget.id || ''),
+          replyTarget: replyTargetLabel,
+          quoteReason: qDec.reason,
           sendMs: sentAt - sendStartedAt,
           e2eMs: sentAt - startedAt,
           humanDelayMs,
@@ -2301,8 +2385,9 @@ export class AiEngine {
         images: images.length,
         degradedToText: !!result.degradedToText,
         chars: finalText.length,
-        replyTo: String(targetRecord.id || ''),
-        replyTarget: targetExplicit ? 'explicit' : 'current',
+        replyTo: String(effectiveTarget.id || ''),
+        replyTarget: replyTargetLabel,
+        quoteReason: qDec.reason,
         tokens: usageText(result.usage) || undefined,
         preview: finalText.slice(0, 60),
       }, session);
@@ -2958,7 +3043,11 @@ export class AiEngine {
     return blocks.join('\n');
   }
 
-  private recentImageRecords(state: GroupState, record: ChatRecord, maxAgeMs = 120000): RenderedImage[] {
+  private recentImageSources(
+    state: GroupState,
+    record: ChatRecord,
+    maxAgeMs = 120000,
+  ): Array<{ recordId: string; image: RenderedImage }> {
     const cutoff = Number(record.at) - maxAgeMs;
     const candidates = state.records
       .filter((item) => (
@@ -2970,21 +3059,28 @@ export class AiEngine {
       ))
       .slice(-4)
       .reverse();
-    const out: RenderedImage[] = [];
+    const out: Array<{ recordId: string; image: RenderedImage }> = [];
     for (const item of candidates) {
-      for (const image of item.images) out.push(image);
+      for (const image of item.images) {
+        out.push({ recordId: String(item.id || ''), image });
+      }
     }
     return out;
   }
 
-  private async collectImages(session: any, record: ChatRecord, state: GroupState): Promise<string[]> {
-    if (this.config.aiEnableImageRecognition === false) return [];
+  private async collectImagesWithSources(
+    session: any,
+    record: ChatRecord,
+    state: GroupState,
+  ): Promise<{ images: string[]; photoRecordIds: string[] }> {
+    if (this.config.aiEnableImageRecognition === false) return { images: [], photoRecordIds: [] };
     const maxCount = Math.max(0, Number(this.config.aiImageMaxCount ?? 2));
-    if (!maxCount) return [];
+    if (!maxCount) return { images: [], photoRecordIds: [] };
 
     const own = record.images.length ? record.images : this.host.extractImages(session);
     // 用户常见的“先发图，再单独 @ 一句”：当前消息没有图，回看同一用户最近 2 分钟内的图
-    const fallback = own.length ? [] : this.recentImageRecords(state, record);
+    const fallbackSources = own.length ? [] : this.recentImageSources(state, record);
+    const fallback = fallbackSources.map((s) => s.image);
     let quoted: RenderedImage[] = record.quote
       ? (record.quote.images?.length ? record.quote.images : this.host.extractImages(session?.quote))
       : [];
@@ -2993,13 +3089,30 @@ export class AiEngine {
       quoted = await this.host.fetchQuotedImages(session, record.quote);
     }
     const items = pickImages([...own, ...fallback], quoted, maxCount);
-    if (!items.length) return [];
+    if (!items.length) return { images: [], photoRecordIds: [] };
 
-    return resolveImages(
+    const dataUrls = await resolveImages(
       items,
       (ref) => this.host.resolveImage(ref, session),
       { maxCount, budgetMs: Number(this.config.aiImageBudgetMs ?? 6000) },
     );
+    if (!dataUrls.length) return { images: [], photoRecordIds: [] };
+
+    const idSet = new Set<string>();
+    const pushId = (id: string | undefined) => {
+      const s = String(id || '').trim();
+      if (s && !s.startsWith('local-') && !s.startsWith('self-')) idSet.add(s);
+    };
+    if (own.some((img) => img && img.sticker !== true)) pushId(record.id);
+    for (const s of fallbackSources) {
+      if (s.image && s.image.sticker !== true) pushId(s.recordId);
+    }
+    if (quoted.some((img) => img && img.sticker !== true)) pushId(record.quote?.id);
+    return { images: dataUrls, photoRecordIds: [...idSet] };
+  }
+
+  private async collectImages(session: any, record: ChatRecord, state: GroupState): Promise<string[]> {
+    return (await this.collectImagesWithSources(session, record, state)).images;
   }
 
   /**

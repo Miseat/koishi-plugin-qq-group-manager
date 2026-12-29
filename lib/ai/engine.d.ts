@@ -34,6 +34,7 @@ export interface AiHost {
     sendReply(session: any, text: string, options?: {
         quoteId?: string;
         allowAtAll?: boolean;
+        noQuote?: boolean;
     }): Promise<void>;
     /** 发送系统提示（不引用、不进入 AI 上下文），用于冷却提示等 */
     sendNotice?(session: any, text: string): Promise<void>;
@@ -283,7 +284,8 @@ export declare class AiEngine {
     private formatForwardNodeContent;
     /** 读取合并转发的子消息，压成一行行文本；读不到就返回空串。 */
     private readForwards;
-    private recentImageRecords;
+    private recentImageSources;
+    private collectImagesWithSources;
     private collectImages;
     /**
      * 供外部插件（qqgm-private）复用：把一条私聊消息（含引用消息）里的图片解析成 data URL。
